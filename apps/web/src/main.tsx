@@ -1,5 +1,6 @@
 import { FormEvent, useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { ReaderPage, ReaderTools, SiteTemplatesPage, VoiceCapture } from './features.js';
 import './styles.css';
 
 type User = { id: string; email: string; displayName: string };
@@ -13,6 +14,13 @@ type Item = {
   contentFormat?: string;
   sourceUrl?: string | null;
   sourceDomain?: string | null;
+  sourceTitle?: string | null;
+  sourceAuthor?: string | null;
+  sourceSnapshotVersion?: number;
+  readerStatus?: 'unread' | 'reading' | 'read' | 'snoozed';
+  readProgress?: number;
+  readerSettings?: { fontSize?: number; dark?: boolean; lineHeight?: number };
+  linkStatus?: string;
   status: 'inbox' | 'archived' | 'deleted';
   isFavorite: boolean;
   indexStatus?: string;
@@ -26,8 +34,8 @@ type Item = {
 type Citation = { id: string; itemId: string; title: string; excerpt: string; sourceUrl?: string | null; locator?: { position?: number } };
 type Message = { id: string; role: 'user' | 'assistant'; content: string; createdAt: string; citations?: Citation[] };
 type Revision = { id: string; revisionNumber: number; title: string; body: string; createdAt: string };
-type ItemDetails = { item: Item; revisions: Revision[]; attachments: Array<{ id: string; fileName: string; contentType: string; byteSize: number }> };
-type View = 'inbox' | 'all' | 'favorites' | 'archived' | 'collections' | 'tags' | 'search' | 'ai' | 'settings';
+type ItemDetails = { item: Item; revisions: Revision[]; attachments: Array<{ id: string; fileName: string; contentType: string; byteSize: number }>; highlights: Array<{ id: string; quote: string; locator?: Record<string, unknown> }> };
+type View = 'inbox' | 'all' | 'favorites' | 'archived' | 'reader' | 'collections' | 'tags' | 'templates' | 'search' | 'ai' | 'settings';
 
 const apiBase = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:4000';
 const queueKey = 'memodock-offline-queue';
@@ -148,6 +156,7 @@ function Sidebar({ active, onNavigate, user, onLogout, offline }: {
     <p className="sidebar-label">知识库</p>
     <nav>
       {primary.map(([view, label, icon]) => <button key={view} className={active === view ? 'nav-item active' : 'nav-item'} onClick={() => onNavigate(view)}><span>{icon}</span>{label}</button>)}
+      <button className={active === 'reader' ? 'nav-item active' : 'nav-item'} onClick={() => onNavigate('reader')}><span>▹</span>阅读队列</button>
       <button className={active === 'collections' ? 'nav-item active' : 'nav-item'} onClick={() => onNavigate('collections')}><span>▤</span>集合</button>
       <button className={active === 'tags' ? 'nav-item active' : 'nav-item'} onClick={() => onNavigate('tags')}><span>#</span>标签</button>
     </nav>
@@ -155,6 +164,7 @@ function Sidebar({ active, onNavigate, user, onLogout, offline }: {
     <nav>
       <button className={active === 'search' ? 'nav-item active' : 'nav-item'} onClick={() => onNavigate('search')}><span>⌕</span>全局搜索</button>
       <button className={active === 'ai' ? 'nav-item active' : 'nav-item'} onClick={() => onNavigate('ai')}><span>✧</span>AI 问答</button>
+      <button className={active === 'templates' ? 'nav-item active' : 'nav-item'} onClick={() => onNavigate('templates')}><span>⌘</span>站点模板</button>
       <button className={active === 'settings' ? 'nav-item active' : 'nav-item'} onClick={() => onNavigate('settings')}><span>⚙</span>设置</button>
     </nav>
     <div className="sidebar-footer">
@@ -165,7 +175,7 @@ function Sidebar({ active, onNavigate, user, onLogout, offline }: {
   </aside>;
 }
 
-function Composer({ onSaved, onStatus }: { onSaved: () => void; onStatus: (message: string) => void }) {
+function Composer({ request, onSaved, onStatus }: { request: (path: string, options?: RequestInit) => Promise<any>; onSaved: () => void; onStatus: (message: string) => void }) {
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
   const [type, setType] = useState<Item['type']>('note');
@@ -224,6 +234,7 @@ function Composer({ onSaved, onStatus }: { onSaved: () => void; onStatus: (messa
         <input value={sourceUrl} onChange={(event) => setSourceUrl(event.target.value)} placeholder="来源 URL（可选）" type="url" />
         <label className="file-button">附件<input type="file" onChange={(event) => setFile(event.target.files?.[0] ?? null)} /></label>
       </div>
+      <VoiceCapture request={request} onSaved={onSaved} onStatus={onStatus} />
       {file && <div className="file-chip">{file.name}<button type="button" onClick={() => setFile(null)}>×</button></div>}
       <div className="capture-actions"><span>原始内容会先落地，索引状态随后更新</span><button type="submit" disabled={saving}>{saving ? '保存中…' : '保存笔记 ↗'}</button></div>
     </form>
@@ -242,7 +253,7 @@ function ItemCard({ item, onOpen, onFavorite }: { item: Item; onOpen: () => void
   </article>;
 }
 
-function ItemDetail({ itemId, onClose, onChanged, onStatus }: { itemId: string; onClose: () => void; onChanged: () => void; onStatus: (message: string) => void }) {
+function ItemDetail({ itemId, request, onClose, onChanged, onStatus }: { itemId: string; request: (path: string, options?: RequestInit) => Promise<any>; onClose: () => void; onChanged: () => void; onStatus: (message: string) => void }) {
   const [details, setDetails] = useState<ItemDetails | null>(null);
   const [allTags, setAllTags] = useState<Tag[]>([]);
   const [allCollections, setAllCollections] = useState<Collection[]>([]);
@@ -300,12 +311,14 @@ function ItemDetail({ itemId, onClose, onChanged, onStatus }: { itemId: string; 
     </div>
     <button className="primary-button wide" disabled={saving} onClick={save}>{saving ? '保存中…' : '保存新版本'}</button>
     {item.sourceUrl && <a className="source-link" href={item.sourceUrl} target="_blank" rel="noreferrer">打开来源 ↗</a>}
+    <ReaderTools item={item} highlights={details.highlights} request={request} onStatus={onStatus} />
     <section className="history-section"><div className="section-label">版本历史 · {details.revisions.length}</div>{details.revisions.slice(0, 8).map((revision) => <div className="revision-row" key={revision.id}><span>v{revision.revisionNumber}</span><span>{new Date(revision.createdAt).toLocaleString('zh-CN')}</span><button className="link-button" onClick={() => { setTitle(revision.title); setBody(revision.body); }}>恢复到草稿</button></div>)}</section>
     {details.attachments.length > 0 && <section className="history-section"><div className="section-label">附件</div>{details.attachments.map((attachment) => <a className="attachment-row" key={attachment.id} href={`${apiBase}/api/v1/attachments/${attachment.id}/download`} target="_blank" rel="noreferrer">{attachment.fileName}<span>{Math.round(attachment.byteSize / 1024)} KB</span></a>)}</section>}
   </aside>;
 }
 
-function LibraryPage({ view, items, onOpen, onFavorite, onRefresh, title, subtitle, showComposer, status, onStatus }: {
+function LibraryPage({ request, view, items, onOpen, onFavorite, onRefresh, title, subtitle, showComposer, status, onStatus }: {
+  request: (path: string, options?: RequestInit) => Promise<any>;
   view: View;
   items: Item[];
   onOpen: (id: string) => void;
@@ -319,7 +332,7 @@ function LibraryPage({ view, items, onOpen, onFavorite, onRefresh, title, subtit
 }) {
   return <div className="page-body">
     <div className="page-heading"><div><p className="eyebrow">{view.toUpperCase()} / MEMODOCK</p><h1>{title}</h1><p className="muted">{subtitle}</p></div><button className="secondary-button" onClick={onRefresh}>刷新</button></div>
-    {showComposer && <><Composer onSaved={onRefresh} onStatus={onStatus} /><div className="status-line">{status}</div></>}
+    {showComposer && <><Composer request={request} onSaved={onRefresh} onStatus={onStatus} /><div className="status-line">{status}</div></>}
     <section className="library-section"><div className="section-heading"><div><p className="eyebrow">RECENT CONTENT</p><h2>{items.length} 条内容</h2></div><span className="muted small-copy">默认按最近更新排序</span></div>
       {items.length === 0 ? <div className="empty-state"><span>✦</span><strong>这里还没有内容</strong><p>先捕获一条文字、链接或文件，建立你的个人知识库。</p></div> : <div className="item-grid">{items.map((item) => <ItemCard key={item.id} item={item} onOpen={() => onOpen(item.id)} onFavorite={() => onFavorite(item)} />)}</div>}
     </section>
@@ -457,7 +470,7 @@ function App({ user, onLogout }: { user: User; onLogout: () => void }) {
   const [offline, setOffline] = useState(!navigator.onLine);
 
   const loadItems = async () => {
-    if (['collections', 'tags', 'search', 'ai', 'settings'].includes(active)) return;
+    if (['collections', 'tags', 'reader', 'templates', 'search', 'ai', 'settings'].includes(active)) return;
     try {
       const data = await request(`/api/v1/items?view=${active}`);
       setItems(data.items);
@@ -484,6 +497,8 @@ function App({ user, onLogout }: { user: User; onLogout: () => void }) {
   const page = useMemo(() => {
     if (active === 'search') return <SearchPage onOpen={setSelectedId} onStatus={setStatus} />;
     if (active === 'collections' || active === 'tags') return <OrganizationPage kind={active} onStatus={setStatus} />;
+    if (active === 'reader') return <ReaderPage request={request} onOpen={setSelectedId} onStatus={setStatus} />;
+    if (active === 'templates') return <SiteTemplatesPage request={request} onStatus={setStatus} />;
     if (active === 'ai') return <AiPage onOpen={setSelectedId} onStatus={setStatus} />;
     if (active === 'settings') return <SettingsPage onStatus={setStatus} />;
     const titles: Record<string, [string, string]> = {
@@ -492,13 +507,13 @@ function App({ user, onLogout }: { user: User; onLogout: () => void }) {
       favorites: ['收藏', '把需要反复回看的内容留在手边。'],
       archived: ['归档', '已完成整理的内容会安静地留在这里。']
     };
-    return <LibraryPage view={active} items={items} onOpen={setSelectedId} onFavorite={favorite} onRefresh={loadItems} title={titles[active][0]} subtitle={titles[active][1]} showComposer={active === 'inbox'} status={status} onStatus={setStatus} />;
+    return <LibraryPage request={request} view={active} items={items} onOpen={setSelectedId} onFavorite={favorite} onRefresh={loadItems} title={titles[active][0]} subtitle={titles[active][1]} showComposer={active === 'inbox'} status={status} onStatus={setStatus} />;
   }, [active, items, status, user.displayName]);
 
   return <div className="app-shell">
     <Sidebar active={active} onNavigate={(view) => { setActive(view); setSelectedId(null); }} user={user} onLogout={onLogout} offline={offline} />
     <main className="content">{page}</main>
-    {selectedId && <ItemDetail itemId={selectedId} onClose={() => setSelectedId(null)} onChanged={loadItems} onStatus={setStatus} />}
+    {selectedId && <ItemDetail itemId={selectedId} request={request} onClose={() => setSelectedId(null)} onChanged={loadItems} onStatus={setStatus} />}
     {status && <button className="toast" onClick={() => setStatus('')}>{status}<span>×</span></button>}
   </div>;
 }

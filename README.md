@@ -38,6 +38,9 @@ docker-compose.yml    PostgreSQL, API and Web services
 - Web Share Target manifest for text, URL, image and PDF sharing
 - Citation cards that open the source URL or the item detail view
 - JSON, Markdown and ZIP export plus JSON, Markdown and ZIP import
+- Browser speech capture that saves an editable transcript draft and optionally keeps the original audio attachment
+- Reading queue with unread, reading, snoozed and read states, progress, reminders, Reader font and dark-mode settings, table of contents, highlights and annotations
+- Site templates with domain matching, enable/disable, selector preview and reset-by-delete behavior
 
 ### API
 
@@ -48,6 +51,8 @@ docker-compose.yml    PostgreSQL, API and Web services
 - PostgreSQL full-text search and deterministic local embeddings with hybrid ranking
 - Evidence-grounded local AI answers with citations and write-back preview and commit routes
 - Tags, collections, favorites, archive, revisions, highlights and attachments
+- Source metadata, capture method, HTML snapshot history and client-driven link freshness checks
+- Voice draft, OCR, PDF page and transcription processing routes with idempotent capture events
 - Sync pull and push endpoints with per-user data isolation
 - Provider settings for OpenAI-compatible, Anthropic, Ollama and no-AI mode
 - JSON, Markdown and ZIP export and import
@@ -139,6 +144,16 @@ All routes use the `/api/v1` prefix.
 - `POST /api/v1/items/:id/highlights`
 - `POST /api/v1/items/:id/attachments`
 - `GET /api/v1/attachments/:id/download`
+- `POST /api/v1/voice/capture`
+- `POST /api/v1/items/:id/media/process`
+- `GET /api/v1/processing-jobs`
+- `GET /api/v1/reading-queue`
+- `POST /api/v1/items/:id/reader`
+- `GET /api/v1/items/:id/snapshots`
+- `POST /api/v1/items/:id/snapshot`
+- `GET`, `POST`, `PATCH` and `DELETE /api/v1/site-templates`
+- `POST /api/v1/site-templates/preview`
+- `POST /api/v1/site-templates/:id/reset`
 - `GET /api/v1/sync/status`
 - `GET /api/v1/sync/pull`
 - `POST /api/v1/sync/push`
@@ -178,6 +193,9 @@ The following path can be run from a clean checkout without an external AI crede
 8. Add tags or collections, mark the item as a favorite, archive it, edit it and inspect its revision history.
 9. Disconnect the network, capture another note and restore the network. The local queue retries through `/api/v1/sync/push`.
 10. Export JSON, Markdown or ZIP from Settings and import the exported file into the same account.
+11. Open 阅读队列, mark a link as reading, adjust Reader font or dark mode, save a highlight and mark it read.
+12. Open 站点模板, save `example.com` rules, paste sample HTML into the preview and verify extracted title, author and selection.
+13. In Chromium, open Inbox and use 语音转写. Stop the recording to save the browser transcript as an editable draft with the original WebM audio.
 
 The browser extension path is documented in `extension/README.md`. The Android sharing path is an installed PWA flow. Open the Web app over HTTPS or localhost, install it in Android Chrome, share text, a URL, an image or a PDF to MemoDock, verify that the share payload appears in Inbox and restore connectivity to test queue synchronization.
 
@@ -194,6 +212,7 @@ MEMODOCK_INTEGRATION_TESTS=1 \
 npm run test:pwa
 npm run test:extension
 npm run build
+npm run migrate
 npm audit --omit=dev
 docker compose up --build -d
 curl -i http://localhost:4000/healthz
@@ -201,13 +220,14 @@ curl -i http://localhost:3000/manifest.webmanifest
 ```
 
 - TypeScript checks passed for API and Web.
-- API unit suite passed 5 tests with 1 database test skipped when integration mode was disabled.
-- API integration suite passed 6 tests with PostgreSQL and migrations available. It covered registration, the 400 validation contract, idempotent capture, hybrid search, AI citations and deletion cleanup.
+- API suite passed 9 tests with 1 integration test skipped when integration mode was disabled.
+- API suite passed 10 tests with PostgreSQL and migrations available. It covered registration, the 400 validation contract, idempotent capture, hybrid search, AI citations, deletion cleanup, site template extraction, reader state, snapshot history and page-aware media processing.
 - PWA and capture suite passed 6 tests.
 - Chromium extension suite passed 9 tests.
 - Production API and Web build passed.
+- Migration `003_media_reader_templates.sql` applied successfully against PostgreSQL 16 with pgvector.
 - `npm audit --omit=dev` reported zero vulnerabilities after the Zod upgrade and the removal of the vulnerable `archiver` dependency chain.
-- Compose started PostgreSQL, API and Web successfully. `GET /healthz` returned HTTP 200 with database status `ok`.
+- Compose rebuilt PostgreSQL, API and Web successfully. `GET /healthz` returned HTTP 200 with database status `ok`.
 - Compose served `/manifest.webmanifest` with `Content-Type: application/manifest+json`.
 
 ## Review results
@@ -217,6 +237,7 @@ curl -i http://localhost:3000/manifest.webmanifest
 - Web capture review verified idempotency keys, offline queue persistence, recent-item cache, index status display and explicit failure messages.
 - Browser capture review verified snapshot sanitization, canonical URL handling, content hashes, fallback URL and selection capture, and limited extension permissions.
 - AI review verified local evidence assembly, citation creation, source linking and write-back preview before commit. Web content is passed as untrusted evidence and does not receive tool permissions.
+- Media review verified browser speech drafts, optional audio retention, page-locator chunks, client-driven snapshot hash comparison and site-template HTML sanitization. Original captures remain available while processing metadata is appended.
 - Deployment review found the Compose manifest MIME mismatch. Nginx now explicitly serves `application/manifest+json` and `application/javascript` for the PWA files.
 
 The remaining release verification work covers a browser compatibility matrix, penetration testing and a real Android device test.
@@ -225,11 +246,15 @@ The remaining release verification work covers a browser compatibility matrix, p
 
 - Native Android APK, Firefox and Safari extensions, and an iOS client are not included.
 - Attachment bytes are stored in PostgreSQL and limited to 25 MB. S3 or MinIO object storage is a follow-up deployment option.
-- Background OCR, PDF extraction, transcription, YouTube or media extraction, site templates and snapshot refresh jobs are not enabled in this baseline.
+- Native OCR engines, binary PDF parsing, server-side audio transcription and YouTube/media extraction are not bundled. The API accepts retryable OCR, PDF page text and transcription results, while the Chromium Web Speech path runs in the browser.
 - The extension preserves rich capture metadata in its queue, while the foundation item route currently persists the common title, body and source fields. A capture-aware persistence route is required for server-side author, publication date and snapshot fields.
 - Advanced smart views, saved searches, knowledge graph entities, review queues, evaluation datasets, MCP automation, sharing permissions and multi-user collaboration remain follow-up work.
 - Provider settings require production secret management and encryption-at-rest work.
 - A real Chrome or Edge install flow and Android system share flow were not executed in this environment. The README records reproducible manual steps for those checks.
+- The Reader and site-template pages were verified by production build and API integration tests. Browser interaction and microphone permission flow still require a manual Chromium run.
+- Browser speech recognition depends on the Chromium Web Speech API. The API stores the transcript and audio without requiring a model credential. Server-side audio transcription is not bundled.
+- OCR and PDF processing expose a local, retryable processing contract. PDF page text can be submitted as page-separated input and is stored in `document_chunks` with page locators. A native OCR engine and background media worker are not bundled.
+- Snapshot refresh is client-driven. The server stores each supplied snapshot version and compares hashes. It does not fetch arbitrary URLs from the server, which avoids turning refresh into an SSRF surface.
 
 ## Next steps
 
