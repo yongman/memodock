@@ -23,7 +23,10 @@ services:
       API_HOST: 0.0.0.0
       API_PORT: 4000
       WEB_ORIGIN: http://localhost:3000
+      PUBLIC_APP_ORIGIN: http://localhost:3000
       DATABASE_URL: postgres://memodock:memodock@postgres:5432/memodock
+      PROVIDER_ENCRYPTION_KEY: ${PROVIDER_ENCRYPTION_KEY:-development-provider-secret-change-me}
+      API_TOKEN_SECRET: ${API_TOKEN_SECRET:-development-api-token-secret-change-me}
     ports:
       - "4000:4000"
     depends_on:

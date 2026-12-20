@@ -20,6 +20,7 @@ public/               Static PWA assets and share-target service worker
 apps/api/test/        API unit and integration tests
 test/                 PWA and capture contract tests
 db/migrations/        PostgreSQL and pgvector schema migrations
+docs/                 Cross-platform support boundaries and integration notes
 scripts/migrate.mjs   Idempotent migration runner
 deploy/nginx.conf     Web container routing and MIME configuration
 Dockerfile            Multi-stage API and Web images
@@ -49,7 +50,12 @@ docker-compose.yml    PostgreSQL, API and Web services
 - Evidence-grounded local AI answers with citations and write-back preview and commit routes
 - Tags, collections, favorites, archive, revisions, highlights and attachments
 - Sync pull and push endpoints with per-user data isolation
-- Provider settings for OpenAI-compatible, Anthropic, Ollama and no-AI mode
+- Provider settings for OpenAI-compatible, Anthropic, Ollama, custom endpoints and no-AI mode
+- Unified Provider contract for chat, embedding, reranker, OCR and transcription
+- Per-account privacy policy and item-level `standard`, `sensitive` and `local_only` processing controls
+- Server-encrypted provider credentials, scoped API Tokens and bearer-authenticated API access
+- Public sharing disabled by default, single-item read-only shares with revocation, and authenticated item shares
+- Account deletion with cascade cleanup for content, attachments, indexes, sessions, providers, tokens and shares
 - JSON, Markdown and ZIP export and import
 
 ### Chromium extension
@@ -107,12 +113,15 @@ Add `-v` only when the local PostgreSQL volume should be deleted.
 | `API_HOST` | `0.0.0.0` | API bind address |
 | `API_PORT` | `4000` | API port |
 | `WEB_ORIGIN` | `http://localhost:3000` | CORS origin for the Web app |
+| `PUBLIC_APP_ORIGIN` | `http://localhost:3000` | Origin used in generated public share links |
 | `DATABASE_URL` | `postgres://memodock:memodock@localhost:5432/memodock` | PostgreSQL connection string |
 | `SESSION_COOKIE_NAME` | `memodock_session` | HttpOnly session cookie name |
 | `SESSION_TTL_DAYS` | `30` | Session lifetime |
+| `PROVIDER_ENCRYPTION_KEY` | development fallback | AES-GCM master key for provider credentials |
+| `API_TOKEN_SECRET` | development fallback | Server-side pepper used to hash bearer API tokens |
 | `VITE_API_BASE_URL` | `http://localhost:4000` | API origin baked into the Web build |
 
-Provider credentials stay on the API side. The current foundation stores provider settings in PostgreSQL and needs a secret manager or encryption-at-rest implementation for a production deployment.
+Provider credentials stay on the API side and are stored as AES-GCM ciphertext using `PROVIDER_ENCRYPTION_KEY`. Production deployments should supply this key from a secret manager and plan key rotation.
 
 ## API entry points
 
@@ -136,6 +145,14 @@ All routes use the `/api/v1` prefix.
 - `GET`, `POST` and `DELETE /api/v1/collections`
 - `POST /api/v1/items/:id/tags`
 - `POST /api/v1/items/:id/collections`
+- `GET` and `PUT /api/v1/settings/privacy`
+- `GET`, `POST` and `DELETE /api/v1/settings/api-tokens`
+- `GET`, `PUT` and `DELETE /api/v1/settings/providers`
+- `POST`, `GET` and `DELETE /api/v1/items/:id/share`
+- `POST`, `GET` and `DELETE /api/v1/items/:id/shares`
+- `GET /api/v1/public/shares/:token`
+- `GET /api/v1/shared-items`
+- `DELETE /api/v1/auth/account`
 - `POST /api/v1/items/:id/highlights`
 - `POST /api/v1/items/:id/attachments`
 - `GET /api/v1/attachments/:id/download`
@@ -144,6 +161,8 @@ All routes use the `/api/v1` prefix.
 - `POST /api/v1/sync/push`
 - `GET /api/v1/export?format=json|markdown|zip`
 - `POST /api/v1/import`
+
+API Tokens are created under Settings and shown once. Send them as `Authorization: Bearer md_...` to the existing item, search and sync API routes. Token scopes are enforced for `items:read`, `items:write` and `search:read`. The API never accepts an AI response as a command, and provider prompts prohibit tools, deletion, publication and instruction changes.
 
 API failures use the following shape.
 
@@ -178,6 +197,10 @@ The following path can be run from a clean checkout without an external AI crede
 8. Add tags or collections, mark the item as a favorite, archive it, edit it and inspect its revision history.
 9. Disconnect the network, capture another note and restore the network. The local queue retries through `/api/v1/sync/push`.
 10. Export JSON, Markdown or ZIP from Settings and import the exported file into the same account.
+11. Mark a capture as `sensitive` or `local_only`, disable cloud processing in Settings, and confirm AI responses display the local channel and actual range.
+12. Create a scoped API Token, use it with `curl -H "Authorization: Bearer md_..."`, then revoke it.
+13. Enable a single-item share, open its `/share/mds_...` URL in an unauthenticated browser, revoke it, and confirm the URL returns unavailable.
+14. Delete the account from Settings after downloading a backup and confirm the session, content and provider records are gone.
 
 The browser extension path is documented in `extension/README.md`. The Android sharing path is an installed PWA flow. Open the Web app over HTTPS or localhost, install it in Android Chrome, share text, a URL, an image or a PDF to MemoDock, verify that the share payload appears in Inbox and restore connectivity to test queue synchronization.
 
@@ -202,7 +225,7 @@ curl -i http://localhost:3000/manifest.webmanifest
 
 - TypeScript checks passed for API and Web.
 - API unit suite passed 5 tests with 1 database test skipped when integration mode was disabled.
-- API integration suite passed 6 tests with PostgreSQL and migrations available. It covered registration, the 400 validation contract, idempotent capture, hybrid search, AI citations and deletion cleanup.
+- API integration suite passed 7 tests with PostgreSQL and migrations available. It covered registration, the 400 validation contract, idempotent capture, hybrid search, AI citations, deletion cleanup, privacy policy enforcement, scoped API tokens and sharing boundaries.
 - PWA and capture suite passed 6 tests.
 - Chromium extension suite passed 9 tests.
 - Production API and Web build passed.
@@ -217,6 +240,8 @@ curl -i http://localhost:3000/manifest.webmanifest
 - Web capture review verified idempotency keys, offline queue persistence, recent-item cache, index status display and explicit failure messages.
 - Browser capture review verified snapshot sanitization, canonical URL handling, content hashes, fallback URL and selection capture, and limited extension permissions.
 - AI review verified local evidence assembly, citation creation, source linking and write-back preview before commit. Web content is passed as untrusted evidence and does not receive tool permissions.
+- Provider and privacy review verified the capability abstraction, encrypted credentials, local-first processing, `local_only` exclusions from cloud calls and response metadata showing channel, model, version and scope.
+- Integration security review verified bearer token scopes, no API key response leakage, public sharing default-off behavior, share revocation, private share recipient isolation and account deletion cascade.
 - Deployment review found the Compose manifest MIME mismatch. Nginx now explicitly serves `application/manifest+json` and `application/javascript` for the PWA files.
 
 The remaining release verification work covers a browser compatibility matrix, penetration testing and a real Android device test.
@@ -227,14 +252,17 @@ The remaining release verification work covers a browser compatibility matrix, p
 - Attachment bytes are stored in PostgreSQL and limited to 25 MB. S3 or MinIO object storage is a follow-up deployment option.
 - Background OCR, PDF extraction, transcription, YouTube or media extraction, site templates and snapshot refresh jobs are not enabled in this baseline.
 - The extension preserves rich capture metadata in its queue, while the foundation item route currently persists the common title, body and source fields. A capture-aware persistence route is required for server-side author, publication date and snapshot fields.
-- Advanced smart views, saved searches, knowledge graph entities, review queues, evaluation datasets, MCP automation, sharing permissions and multi-user collaboration remain follow-up work.
-- Provider settings require production secret management and encryption-at-rest work.
+- Advanced smart views, saved searches, knowledge graph entities, review queues, evaluation datasets and MCP server packaging remain follow-up work. The current open integration path uses scoped bearer API Tokens.
 - A real Chrome or Edge install flow and Android system share flow were not executed in this environment. The README records reproducible manual steps for those checks.
+- OAuth and Passkey are not included. The runnable authentication path is a local password session requiring at least 12 characters, with server-side bcrypt verification.
+- Remote provider calls, OCR, transcription and reranking have interface implementations but were not exercised against external provider credentials in this environment, so those paths remain SKIPPED for external-service validation.
+- Firefox and Safari extension packaging and native iOS clients are not delivered. The shared capture API and PWA share flow are documented as the integration boundary in `docs/cross-platform.md`.
+- Public sharing uses single-item read-only links. Link possession is the access mechanism, so deployments should use TLS and configure expiry for sensitive workflows.
 
 ## Next steps
 
 1. Add capture-aware persistence and asynchronous processing jobs for snapshots, OCR, PDF text and media transcription.
 2. Add saved searches, smart views, related-content panels, review queues and user-confirmed entity suggestions.
-3. Add a provider privacy policy per space and model version tracking for every embedding and answer.
+3. Add a provider privacy policy per named space and background re-embedding queues when a provider model changes.
 4. Add native Android sharing when an Android SDK and device validation environment are available.
 5. Run browser compatibility, performance and security regression suites against a deployed HTTPS environment.
