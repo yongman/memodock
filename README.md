@@ -21,9 +21,10 @@ apps/api/test/        API unit and integration tests
 test/                 PWA and capture contract tests
 db/migrations/        PostgreSQL and pgvector schema migrations
 scripts/migrate.mjs   Idempotent migration runner
-deploy/nginx.conf     Web container routing and MIME configuration
+scripts/compose-smoke.mjs  Compose health and capture smoke test
+deploy/               Nginx configuration and deployment runbook
 Dockerfile            Multi-stage API and Web images
-docker-compose.yml    PostgreSQL, API and Web services
+docker-compose.yml    PostgreSQL/pgvector, private MinIO, migrations, API and Web stack
 ```
 
 ## Implemented capabilities
@@ -66,11 +67,13 @@ Native `ACTION_SEND` and `ACTION_SEND_MULTIPLE` support requires a separate Andr
 
 ## Quick start with local services
 
-Requirements are Node.js 24 or newer, npm 11 or newer and PostgreSQL 16 with pgvector.
+Requirements are Node.js 24 or newer, npm 11 or newer, Docker Engine with Compose v2.20 or newer, and PostgreSQL 16 with pgvector for host-only development.
 
 ```bash
-cp .env.example .env
-npm install
+node scripts/init-env.mjs
+set -a; . ./.env; set +a
+docker compose -f docker-compose.yml -f deploy/compose.dev.yml up -d --wait postgres
+npm ci
 npm run migrate
 npm run dev
 ```
@@ -85,19 +88,24 @@ DATABASE_URL=postgres://memodock:memodock@localhost:55432/memodock npm run migra
 DATABASE_URL=postgres://memodock:memodock@localhost:55432/memodock npm run dev
 ```
 
+The development override publishes PostgreSQL only on `127.0.0.1:55432`. The generated `.env` points host processes there, while Compose services use the internal database hostname. Do not run host Web and Compose Web on port 3000 simultaneously.
+
 ## Docker Compose
 
 ```bash
-docker compose up --build
+node scripts/init-env.mjs
+docker compose config --quiet
+docker compose up -d --build --wait --wait-timeout 180
+node scripts/compose-smoke.mjs
 ```
 
-The stack exposes the Web app at `http://localhost:3000`, the API at `http://localhost:4000` and PostgreSQL at `localhost:55432`. Stop the stack with the following command.
+Open `http://localhost:3000`. Nginx proxies `/api/` and `/healthz` to the API on the internal Compose network. Database, API and MinIO ports remain private by default. Stop the stack with the following command.
 
 ```bash
 docker compose down
 ```
 
-Add `-v` only when the local PostgreSQL volume should be deleted.
+Add `-v` only when intentionally deleting both database and object-store volumes. The full backup, restore, diagnostics and failure guide is in `deploy/README.md`.
 
 ## Environment variables
 
@@ -110,7 +118,13 @@ Add `-v` only when the local PostgreSQL volume should be deleted.
 | `DATABASE_URL` | `postgres://memodock:memodock@localhost:5432/memodock` | PostgreSQL connection string |
 | `SESSION_COOKIE_NAME` | `memodock_session` | HttpOnly session cookie name |
 | `SESSION_TTL_DAYS` | `30` | Session lifetime |
-| `VITE_API_BASE_URL` | `http://localhost:4000` | API origin baked into the Web build |
+| `VITE_API_BASE_URL` | `http://localhost:4000` | Host-dev Web API endpoint. Compose uses same-origin API paths |
+| `POSTGRES_PASSWORD` | generated | URL-safe database password |
+| `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | generated | Private MinIO credentials |
+| `S3_BUCKET` | `memodock` | MinIO bucket initialized by Compose |
+| `BIND_ADDRESS`, `WEB_PORT` | `127.0.0.1`, `3000` | Published Web bind address and port |
+| `AI_PROVIDER` | `none` | Server fallback mode |
+| `AI_BASE_URL`, `AI_MODEL`, `AI_API_KEY` | empty | Server-only model configuration |
 
 Provider credentials stay on the API side. The current foundation stores provider settings in PostgreSQL and needs a secret manager or encryption-at-rest implementation for a production deployment.
 
@@ -195,9 +209,9 @@ npm run test:pwa
 npm run test:extension
 npm run build
 npm audit --omit=dev
-docker compose up --build -d
-curl -i http://localhost:4000/healthz
-curl -i http://localhost:3000/manifest.webmanifest
+docker compose up -d --build --wait --wait-timeout 180
+node scripts/compose-smoke.mjs
+docker compose run --rm --no-deps -T --entrypoint /bin/sh storage-init < scripts/storage-check.sh
 ```
 
 - TypeScript checks passed for API and Web.
@@ -224,7 +238,8 @@ The remaining release verification work covers a browser compatibility matrix, p
 ## Remaining scope and risks
 
 - Native Android APK, Firefox and Safari extensions, and an iOS client are not included.
-- Attachment bytes are stored in PostgreSQL and limited to 25 MB. S3 or MinIO object storage is a follow-up deployment option.
+- Compose provisions a private MinIO bucket and verifies its basic object path, while the current attachment API stores bytes in PostgreSQL and limits files to 25 MB. An application S3 adapter remains follow-up work.
+- Indexing is synchronous in API transactions, so the `processing_jobs` table is not an active worker queue yet.
 - Background OCR, PDF extraction, transcription, YouTube or media extraction, site templates and snapshot refresh jobs are not enabled in this baseline.
 - The extension preserves rich capture metadata in its queue, while the foundation item route currently persists the common title, body and source fields. A capture-aware persistence route is required for server-side author, publication date and snapshot fields.
 - Advanced smart views, saved searches, knowledge graph entities, review queues, evaluation datasets, MCP automation, sharing permissions and multi-user collaboration remain follow-up work.
