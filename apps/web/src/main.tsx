@@ -1,4 +1,4 @@
-import { FormEvent, KeyboardEvent, ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { FormEvent, KeyboardEvent, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ReaderPage, ReaderTools, SiteTemplatesPage, VoiceCapture } from './features.js';
 import { createClientId } from './client-id.js';
@@ -305,6 +305,8 @@ function Composer({ onSaved, onStatus }: { onSaved: () => void; onStatus: (messa
   const [privacyClass, setPrivacyClass] = useState<Item['privacyClass']>('standard');
   const [file, setFile] = useState<File | null>(null);
   const [saving, setSaving] = useState(false);
+  const [saveState, setSaveState] = useState<'idle' | 'saved' | 'queued' | 'error'>('idle');
+  const bodyInputRef = useRef<HTMLTextAreaElement>(null);
 
   const handleBodyKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
@@ -315,12 +317,15 @@ function Composer({ onSaved, onStatus }: { onSaved: () => void; onStatus: (messa
 
   const save = async (event: FormEvent) => {
     event.preventDefault();
+    if (saving) return;
     if (!body.trim() && !file) {
+      setSaveState('error');
       onStatus('写点内容或选择附件后再保存');
       return;
     }
     const payload = { title, body, type: file ? (file.type.startsWith('image/') ? 'image' : 'file') : type, contentFormat: format, privacyClass, ...(sourceUrl ? { sourceUrl } : {}) };
     setSaving(true);
+    setSaveState('idle');
     onStatus('正在保存…');
     try {
       const data = await request('/api/v1/items', {
@@ -337,17 +342,22 @@ function Composer({ onSaved, onStatus }: { onSaved: () => void; onStatus: (messa
       setBody('');
       setSourceUrl('');
       setFile(null);
+      setSaveState('saved');
       onStatus('已保存到 Inbox');
       onSaved();
+      window.requestAnimationFrame(() => bodyInputRef.current?.focus());
     } catch (error) {
       if (!navigator.onLine && !file) {
         queueCapture(payload);
         setTitle('');
         setBody('');
         setSourceUrl('');
+        setSaveState('queued');
         onStatus('已进入离线队列，恢复网络后自动上传');
         onSaved();
+        window.requestAnimationFrame(() => bodyInputRef.current?.focus());
       } else {
+        setSaveState('error');
         onStatus(error instanceof Error ? error.message : '保存失败');
       }
     } finally {
@@ -355,11 +365,11 @@ function Composer({ onSaved, onStatus }: { onSaved: () => void; onStatus: (messa
     }
   };
 
-  return <section className="capture-card">
+  return <section className={saving ? 'capture-card is-saving' : 'capture-card'} aria-busy={saving}>
     <div className="capture-heading"><div><p className="eyebrow">QUICK CAPTURE</p><h2>现在在想什么？</h2></div><span className="capture-hint">⌘ / Ctrl + Enter 保存</span></div>
     <form onSubmit={save}>
       <input className="title-input" value={title} onChange={(event) => setTitle(event.target.value)} placeholder="标题（可选）" />
-      <textarea value={body} onChange={(event) => setBody(event.target.value)} onKeyDown={handleBodyKeyDown} placeholder="写下一段想法、Markdown、代码、链接或稍后整理的素材…" />
+      <textarea ref={bodyInputRef} value={body} onChange={(event) => { setBody(event.target.value); if (saveState !== 'idle') setSaveState('idle'); }} onKeyDown={handleBodyKeyDown} placeholder="写下一段想法、Markdown、代码、链接或稍后整理的素材…" aria-label="记录正文" />
       <div className="composer-tools">
         <select value={type} onChange={(event) => setType(event.target.value as Item['type'])}><option value="note">文字笔记</option><option value="link">链接</option><option value="clip">剪藏</option></select>
         <select value={format} onChange={(event) => setFormat(event.target.value)}><option value="plain">纯文本</option><option value="markdown">Markdown</option><option value="code">代码</option></select>
@@ -370,19 +380,22 @@ function Composer({ onSaved, onStatus }: { onSaved: () => void; onStatus: (messa
       <VoiceCapture request={request} onSaved={onSaved} onStatus={onStatus} />
       {file && <div className="file-chip">{file.name}<button type="button" onClick={() => setFile(null)}>×</button></div>}
       <div className="capture-actions"><span>原始内容会先落地，索引状态随后更新</span><button type="submit" disabled={saving}>{saving ? '保存中…' : '保存笔记 ↗'}</button></div>
+      <p className={`capture-feedback ${saveState}`} role="status" aria-live="polite">
+        {saving ? '正在保存，完成后会出现在下方内容列表。' : saveState === 'saved' ? '已保存。可以继续记录下一条。' : saveState === 'queued' ? '已放入离线队列，恢复网络后会自动上传。' : saveState === 'error' ? '没有保存成功，请检查内容后重试。' : ''}
+      </p>
     </form>
   </section>;
 }
 
-function ItemCard({ item, onOpen, onFavorite }: { item: Item; onOpen: () => void; onFavorite: () => void }) {
+function ItemCard({ item, onOpen, onFavorite }: { item: Item; onOpen: (trigger: HTMLElement) => void; onFavorite: () => void }) {
   const typeLabel = item.type === 'link' ? '链接' : item.type === 'clip' ? '剪藏' : item.type === 'image' ? '图片' : item.type === 'file' ? '文件' : '笔记';
   const openWithKeyboard = (event: KeyboardEvent<HTMLElement>) => {
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
-      onOpen();
+      onOpen(event.currentTarget);
     }
   };
-  return <article className="item-card" onClick={onOpen} onKeyDown={openWithKeyboard} role="button" tabIndex={0} aria-label={`打开${item.title || '未命名笔记'}`}>
+  return <article className="item-card" onClick={(event) => onOpen(event.currentTarget)} onKeyDown={openWithKeyboard} role="button" tabIndex={0} aria-label={`打开${item.title || '未命名笔记'}`}>
     <div className="item-card-top"><span className="item-type">{item.type === 'link' ? '↗' : item.type === 'clip' ? '▣' : item.type === 'image' ? '▧' : item.type === 'file' ? '□' : '✦'}</span><span className="item-meta">{typeLabel} · {new Date(item.updatedAt).toLocaleDateString('zh-CN')}</span><button className={`icon-button ${item.isFavorite ? 'selected' : ''}`} onClick={(event) => { event.stopPropagation(); onFavorite(); }} aria-label={item.isFavorite ? '取消收藏' : '收藏'} aria-pressed={item.isFavorite}>♥</button></div>
     <h3>{item.title || '未命名笔记'}</h3>
     <p className="item-snippet">{item.snippet || item.body || '没有正文'}</p>
@@ -395,6 +408,16 @@ function ItemCard({ item, onOpen, onFavorite }: { item: Item; onOpen: () => void
 
 function ItemDetail({ itemId, onClose, onOpen, onChanged, onStatus }: { itemId: string; onClose: () => void; onOpen: (id: string) => void; onChanged: () => void; onStatus: (message: string) => void }) {
   const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLElement>(null);
+  const loadControllerRef = useRef<AbortController | null>(null);
+  const itemIdRef = useRef(itemId);
+  const itemVersionRef = useRef(0);
+  const previousItemIdRef = useRef(itemId);
+  if (previousItemIdRef.current !== itemId) {
+    previousItemIdRef.current = itemId;
+    itemVersionRef.current += 1;
+  }
+  itemIdRef.current = itemId;
   const [details, setDetails] = useState<ItemDetails | null>(null);
   const [allTags, setAllTags] = useState<Tag[]>([]);
   const [allCollections, setAllCollections] = useState<Collection[]>([]);
@@ -409,15 +432,25 @@ function ItemDetail({ itemId, onClose, onOpen, onChanged, onStatus }: { itemId: 
   const [privacyClass, setPrivacyClass] = useState<Item['privacyClass']>('standard');
   const [saving, setSaving] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [loadingDetails, setLoadingDetails] = useState(true);
   const loadDetails = async () => {
+    const version = itemVersionRef.current;
+    const targetItemId = itemId;
+    if (itemIdRef.current !== targetItemId) return false;
+    const controller = new AbortController();
+    loadControllerRef.current?.abort();
+    loadControllerRef.current = controller;
+    setDetails(null);
+    setLoadingDetails(true);
     try {
       const [data, tagData, collectionData, relatedData, suggestionData] = await Promise.all([
-        request(`/api/v1/items/${itemId}`),
-        request('/api/v1/tags'),
-        request('/api/v1/collections'),
-        request(`/api/v1/items/${itemId}/related`),
-        request(`/api/v1/items/${itemId}/organization-suggestions`)
+        request(`/api/v1/items/${targetItemId}`, { signal: controller.signal }),
+        request('/api/v1/tags', { signal: controller.signal }),
+        request('/api/v1/collections', { signal: controller.signal }),
+        request(`/api/v1/items/${targetItemId}/related`, { signal: controller.signal }),
+        request(`/api/v1/items/${targetItemId}/organization-suggestions`, { signal: controller.signal })
       ]);
+      if (controller.signal.aborted || version !== itemVersionRef.current || itemIdRef.current !== targetItemId || data.item.id !== targetItemId) return false;
       setDetails(data);
       setAllTags(tagData.tags);
       setAllCollections(collectionData.collections);
@@ -429,40 +462,95 @@ function ItemDetail({ itemId, onClose, onOpen, onChanged, onStatus }: { itemId: 
       setBody(data.item.body);
       setFormat(data.item.contentFormat ?? 'plain');
       setPrivacyClass(data.item.privacyClass ?? 'standard');
+      return true;
     } catch (error) {
+      if (controller.signal.aborted || version !== itemVersionRef.current || itemIdRef.current !== targetItemId) return false;
       onStatus(error instanceof Error ? error.message : '读取失败');
+      return false;
+    } finally {
+      if (!controller.signal.aborted && version === itemVersionRef.current && itemIdRef.current === targetItemId) {
+        setLoadingDetails(false);
+      }
     }
   };
   useEffect(() => {
     setEditing(false);
+    setSaving(false);
     void loadDetails();
+    return () => loadControllerRef.current?.abort();
   }, [itemId]);
   useEffect(() => {
-    const closeOnEscape = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
+    const handleDialogKeyDown = (event: globalThis.KeyboardEvent) => {
+      const panel = panelRef.current;
+      if (!panel) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onClose();
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const focusable = Array.from(panel.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), a[href], input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
+      )).filter((element) => element.getClientRects().length > 0);
+      if (!focusable.length) {
+        event.preventDefault();
+        panel.focus();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (!panel.contains(document.activeElement)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      } else if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
     };
-    window.addEventListener('keydown', closeOnEscape);
-    return () => window.removeEventListener('keydown', closeOnEscape);
+    document.addEventListener('keydown', handleDialogKeyDown);
+    return () => document.removeEventListener('keydown', handleDialogKeyDown);
   }, [onClose]);
   useEffect(() => {
-    if (details) closeButtonRef.current?.focus();
-  }, [details]);
-  if (!details) return <div className="detail-overlay" role="presentation"><aside className="detail-panel" role="dialog" aria-modal="true" aria-label="内容详情"><div className="loading-inline">正在打开内容…</div></aside></div>;
-  const item = details.item;
+    closeButtonRef.current?.focus();
+  }, [itemId]);
+  useEffect(() => {
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = previousOverflow;
+    };
+  }, []);
+  const detailTitleId = `detail-title-${itemId}`;
+  const detailsForItem = details?.item.id === itemId ? details : null;
+  if (!detailsForItem) return <div className="detail-overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+    <aside ref={panelRef} className="detail-panel" role="dialog" tabIndex={-1} aria-modal="true" aria-labelledby={detailTitleId} aria-busy={loadingDetails}>
+      <div className="detail-header"><div><span className="eyebrow">CONTENT DETAIL</span><h2 id={detailTitleId}>正在打开内容…</h2></div><button ref={closeButtonRef} className="close-button" onClick={onClose} aria-label="关闭内容详情" title="关闭"><Icon name="close" size={21} /></button></div>
+      <div className="loading-inline">正在读取内容…</div>
+    </aside>
+  </div>;
+  const item = detailsForItem.item;
   const save = async () => {
+    const version = itemVersionRef.current;
+    const targetItemId = itemId;
     setSaving(true);
     try {
-      await request(`/api/v1/items/${itemId}`, { method: 'PATCH', body: JSON.stringify({ title, body, contentFormat: format, privacyClass }) });
-      await request(`/api/v1/items/${itemId}/tags`, { method: 'PUT', body: JSON.stringify({ tagIds: selectedTags }) });
-      await request(`/api/v1/items/${itemId}/collections`, { method: 'PUT', body: JSON.stringify({ collectionIds: selectedCollections }) });
+      await request(`/api/v1/items/${targetItemId}`, { method: 'PATCH', body: JSON.stringify({ title, body, contentFormat: format, privacyClass }) });
+      await request(`/api/v1/items/${targetItemId}/tags`, { method: 'PUT', body: JSON.stringify({ tagIds: selectedTags }) });
+      await request(`/api/v1/items/${targetItemId}/collections`, { method: 'PUT', body: JSON.stringify({ collectionIds: selectedCollections }) });
+      if (version !== itemVersionRef.current || itemIdRef.current !== targetItemId) return;
       onStatus('已保存新版本');
-      await loadDetails();
+      if (!await loadDetails()) return;
+      if (version !== itemVersionRef.current || itemIdRef.current !== targetItemId) return;
       onChanged();
       setEditing(false);
     } catch (error) {
+      if (version !== itemVersionRef.current || itemIdRef.current !== targetItemId) return;
       onStatus(error instanceof Error ? error.message : '保存失败');
     } finally {
-      setSaving(false);
+      if (version === itemVersionRef.current && itemIdRef.current === targetItemId) setSaving(false);
     }
   };
   const cancelEditing = () => {
@@ -529,8 +617,8 @@ function ItemDetail({ itemId, onClose, onOpen, onChanged, onStatus }: { itemId: 
     ['反向链接', related.backlinks]
   ];
   return <div className="detail-overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-    <aside className="detail-panel" role="dialog" aria-modal="true" aria-label="内容详情">
-    <div className="detail-header"><div><span className="eyebrow">CONTENT DETAIL</span><h2>{editing ? title || '未命名笔记' : item.title || '未命名笔记'}</h2></div><button ref={closeButtonRef} className="close-button" onClick={onClose} aria-label="返回内容列表" title="返回"><Icon name="close" size={21} /></button></div>
+    <aside ref={panelRef} className="detail-panel" role="dialog" tabIndex={-1} aria-modal="true" aria-labelledby={detailTitleId} aria-busy={loadingDetails}>
+    <div className="detail-header"><div><span className="eyebrow">CONTENT DETAIL</span><h2 id={detailTitleId}>{editing ? title || '未命名笔记' : item.title || '未命名笔记'}</h2></div><button ref={closeButtonRef} className="close-button" onClick={onClose} aria-label="关闭内容详情" title="关闭"><Icon name="close" size={21} /></button></div>
     <div className="detail-actions"><button className="primary-button" onClick={() => setEditing(true)} disabled={editing}>编辑</button><button className="secondary-button" onClick={() => request(`/api/v1/items/${itemId}/favorite`, { method: 'POST', body: JSON.stringify({ value: !item.isFavorite }) }).then(onChanged)}>{item.isFavorite ? '已收藏' : '收藏'}</button><button className="secondary-button" onClick={() => request(`/api/v1/items/${itemId}/archive`, { method: 'POST', body: JSON.stringify({ archived: item.status !== 'archived' }) }).then(onChanged)}>{item.status === 'archived' ? '移出归档' : '归档'}</button><button className="danger-button" onClick={remove}>删除</button></div>
     {editing ? <>
       <div className="detail-editing-note">编辑模式</div>
@@ -548,7 +636,7 @@ function ItemDetail({ itemId, onClose, onOpen, onChanged, onStatus }: { itemId: 
       <article className="detail-content">{item.body || '这条笔记还没有正文。点击“编辑”添加内容。'}</article>
     </section>}
     {item.sourceUrl && <a className="source-link" href={item.sourceUrl} target="_blank" rel="noreferrer">打开来源 ↗</a>}
-    <ReaderTools item={item} highlights={details.highlights} request={request} onStatus={onStatus} />
+    <ReaderTools item={item} highlights={detailsForItem.highlights} request={request} onStatus={onStatus} />
     <section className="history-section organization-suggestion-section">
       <div className="section-heading compact-heading"><div><div className="section-label">AI 整理</div><small className="muted">摘要、标签、主题、实体和行动项都需要确认后才会写入。</small></div><button className="secondary-button" onClick={previewOrganization}>生成建议</button></div>
       {suggestions.slice(0, 3).map((suggestion) => <div className="suggestion-card" key={suggestion.id}>
@@ -561,15 +649,15 @@ function ItemDetail({ itemId, onClose, onOpen, onChanged, onStatus }: { itemId: 
       {suggestions.length === 0 && <p className="muted small-copy">还没有建议，点击“生成建议”开始。</p>}
     </section>
     {item.aiSummary && <section className="history-section"><div className="section-label">已确认摘要</div><p className="detail-summary">{item.aiSummary}</p></section>}
-    {details.entities?.length ? <section className="history-section"><div className="section-label">实体页</div><div className="tag-row">{details.entities.map((entity) => <span className="tag entity-tag" key={entity.id}>{entity.name}</span>)}</div></section> : null}
-    {details.actionItems?.length ? <section className="history-section"><div className="section-label">行动项</div><div className="action-list">{details.actionItems.map((action) => <div className="action-row" key={action.id}><span className={action.status === 'done' ? 'action-done' : ''}>{action.text}</span><small>{action.status}</small></div>)}</div></section> : null}
+    {detailsForItem.entities?.length ? <section className="history-section"><div className="section-label">实体页</div><div className="tag-row">{detailsForItem.entities.map((entity) => <span className="tag entity-tag" key={entity.id}>{entity.name}</span>)}</div></section> : null}
+    {detailsForItem.actionItems?.length ? <section className="history-section"><div className="section-label">行动项</div><div className="action-list">{detailsForItem.actionItems.map((action) => <div className="action-row" key={action.id}><span className={action.status === 'done' ? 'action-done' : ''}>{action.text}</span><small>{action.status}</small></div>)}</div></section> : null}
     <section className="history-section">
       <div className="section-heading compact-heading"><div className="section-label">相关内容</div><button className="link-button" onClick={() => setShowRelated((value) => !value)}>{showRelated ? '关闭侧栏' : '展开'}</button></div>
       {showRelated && relatedGroups.map(([label, entries]) => entries.length ? <div className="related-group" key={label}><div className="section-label">{label}</div>{entries.map((entry) => <button className="related-row" key={`${label}-${entry.id}`} onClick={() => onOpen(entry.id)}><span>{entry.title || '未命名笔记'}</span><small>{entry.sourceUrl || entry.relationType || '回到原文'}</small></button>)}</div> : null)}
       {showRelated && !relatedGroups.some(([, entries]) => entries.length) && <p className="muted small-copy">暂时没有可展示的相关内容。</p>}
     </section>
-    <section className="history-section"><div className="section-label">版本历史 · {details.revisions.length}</div>{details.revisions.slice(0, 8).map((revision) => <div className="revision-row" key={revision.id}><span>v{revision.revisionNumber}</span><span>{new Date(revision.createdAt).toLocaleString('zh-CN')}</span><button className="link-button" onClick={() => { setTitle(revision.title); setBody(revision.body); setEditing(true); }}>恢复到草稿</button></div>)}</section>
-    {details.attachments.length > 0 && <section className="history-section"><div className="section-label">附件</div>{details.attachments.map((attachment) => <a className="attachment-row" key={attachment.id} href={`${apiBase}/api/v1/attachments/${attachment.id}/download`} target="_blank" rel="noreferrer">{attachment.fileName}<span>{Math.round(attachment.byteSize / 1024)} KB</span></a>)}</section>}
+    <section className="history-section"><div className="section-label">版本历史 · {detailsForItem.revisions.length}</div>{detailsForItem.revisions.slice(0, 8).map((revision) => <div className="revision-row" key={revision.id}><span>v{revision.revisionNumber}</span><span>{new Date(revision.createdAt).toLocaleString('zh-CN')}</span><button className="link-button" onClick={() => { setTitle(revision.title); setBody(revision.body); setEditing(true); }}>恢复到草稿</button></div>)}</section>
+    {detailsForItem.attachments.length > 0 && <section className="history-section"><div className="section-label">附件</div>{detailsForItem.attachments.map((attachment) => <a className="attachment-row" key={attachment.id} href={`${apiBase}/api/v1/attachments/${attachment.id}/download`} target="_blank" rel="noreferrer">{attachment.fileName}<span>{Math.round(attachment.byteSize / 1024)} KB</span></a>)}</section>}
     </aside>
   </div>;
 }
@@ -577,7 +665,7 @@ function ItemDetail({ itemId, onClose, onOpen, onChanged, onStatus }: { itemId: 
 function LibraryPage({ view, items, onOpen, onFavorite, onRefresh, title, subtitle, showComposer, status, onStatus, loading = false }: {
   view: View;
   items: Item[];
-  onOpen: (id: string) => void;
+  onOpen: (id: string, trigger?: HTMLElement) => void;
   onFavorite: (item: Item) => void;
   onRefresh: () => void;
   title: string;
@@ -591,7 +679,7 @@ function LibraryPage({ view, items, onOpen, onFavorite, onRefresh, title, subtit
     <div className="page-heading"><div><p className="eyebrow">{view.toUpperCase()} / MEMODOCK</p><h1>{title}</h1><p className="muted">{subtitle}</p></div><button className="secondary-button" onClick={onRefresh}>刷新</button></div>
     {showComposer && <><Composer onSaved={onRefresh} onStatus={onStatus} /><div className="status-line">{status}</div></>}
     <section className="library-section"><div className="section-heading"><div><p className="eyebrow">RECENT CONTENT</p><h2>{items.length} 条内容</h2></div><span className="muted small-copy">默认按最近更新排序</span></div>
-      {loading ? <div className="item-grid" aria-label="正在加载内容">{[1, 2, 3, 4].map((entry) => <div className="item-skeleton" key={entry}><span /><span /><span /></div>)}</div> : items.length === 0 ? <div className="empty-state"><span><Icon name="inbox" size={26} /></span><strong>这里还没有内容</strong><p>先捕获一条文字、链接或文件，建立你的个人知识库。</p></div> : <div className="item-grid">{items.map((item) => <ItemCard key={item.id} item={item} onOpen={() => onOpen(item.id)} onFavorite={() => onFavorite(item)} />)}</div>}
+      {loading ? <div className="item-grid" aria-label="正在加载内容">{[1, 2, 3, 4].map((entry) => <div className="item-skeleton" key={entry}><span /><span /><span /></div>)}</div> : items.length === 0 ? <div className="empty-state"><span><Icon name="inbox" size={26} /></span><strong>这里还没有内容</strong><p>先捕获一条文字、链接或文件，建立你的个人知识库。</p></div> : <div className="item-grid">{items.map((item) => <ItemCard key={item.id} item={item} onOpen={(trigger) => onOpen(item.id, trigger)} onFavorite={() => onFavorite(item)} />)}</div>}
     </section>
   </div>;
 }
@@ -1012,6 +1100,7 @@ function App({ user, onLogout, onAccountDeleted }: { user: User; onLogout: () =>
   const [status, setStatus] = useState('');
   const [offline, setOffline] = useState(!navigator.onLine);
   const [loadingItems, setLoadingItems] = useState(false);
+  const detailReturnFocusRef = useRef<HTMLElement | null>(null);
 
   const loadItems = async () => {
     if (['collections', 'tags', 'reader', 'templates', 'smartViews', 'discover', 'review', 'evaluations', 'search', 'ai', 'settings'].includes(active)) return;
@@ -1065,21 +1154,37 @@ function App({ user, onLogout, onAccountDeleted }: { user: User; onLogout: () =>
     setSelectedId(null);
   };
 
+  const openDetail = useCallback((id: string, trigger?: HTMLElement) => {
+    if (!selectedId) {
+      detailReturnFocusRef.current = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    }
+    setSelectedId(id);
+  }, [selectedId]);
+
+  const closeDetail = useCallback(() => {
+    setSelectedId(null);
+    window.requestAnimationFrame(() => {
+      const returnFocus = detailReturnFocusRef.current;
+      if (returnFocus?.isConnected) returnFocus.focus();
+      detailReturnFocusRef.current = null;
+    });
+  }, []);
+
   const favorite = async (item: Item) => {
     await request(`/api/v1/items/${item.id}/favorite`, { method: 'POST', body: JSON.stringify({ value: !item.isFavorite }) });
     await loadItems();
   };
 
   const page = useMemo(() => {
-    if (active === 'search') return <SearchPage onOpen={setSelectedId} onStatus={setStatus} />;
+    if (active === 'search') return <SearchPage onOpen={openDetail} onStatus={setStatus} />;
     if (active === 'collections' || active === 'tags') return <OrganizationPage kind={active} onStatus={setStatus} />;
-    if (active === 'reader') return <ReaderPage request={request} onOpen={setSelectedId} onStatus={setStatus} />;
+    if (active === 'reader') return <ReaderPage request={request} onOpen={openDetail} onStatus={setStatus} />;
     if (active === 'templates') return <SiteTemplatesPage request={request} onStatus={setStatus} />;
-    if (active === 'smartViews') return <SmartViewsPage onOpen={setSelectedId} onStatus={setStatus} />;
-    if (active === 'discover') return <DiscoveryPage onOpen={setSelectedId} onStatus={setStatus} />;
-    if (active === 'review') return <ReviewPage onOpen={setSelectedId} onStatus={setStatus} />;
+    if (active === 'smartViews') return <SmartViewsPage onOpen={openDetail} onStatus={setStatus} />;
+    if (active === 'discover') return <DiscoveryPage onOpen={openDetail} onStatus={setStatus} />;
+    if (active === 'review') return <ReviewPage onOpen={openDetail} onStatus={setStatus} />;
     if (active === 'evaluations') return <EvaluationsPage onStatus={setStatus} />;
-    if (active === 'ai') return <AiPage onOpen={setSelectedId} onStatus={setStatus} />;
+    if (active === 'ai') return <AiPage onOpen={openDetail} onStatus={setStatus} />;
     if (active === 'settings') return <SettingsPage user={user} onStatus={setStatus} onDeleted={onAccountDeleted} />;
     const titles: Record<string, [string, string]> = {
       inbox: ['你好，' + user.displayName, '快速记录会先落地到 Inbox，随后可以搜索、收藏和整理。'],
@@ -1087,8 +1192,8 @@ function App({ user, onLogout, onAccountDeleted }: { user: User; onLogout: () =>
       favorites: ['收藏', '把需要反复回看的内容留在手边。'],
       archived: ['归档', '已完成整理的内容会安静地留在这里。']
     };
-    return <LibraryPage view={active} items={items} onOpen={setSelectedId} onFavorite={favorite} onRefresh={loadItems} title={titles[active][0]} subtitle={titles[active][1]} showComposer={active === 'inbox'} status={status} onStatus={setStatus} loading={loadingItems} />;
-  }, [active, items, loadingItems, status, user.displayName]);
+    return <LibraryPage view={active} items={items} onOpen={openDetail} onFavorite={favorite} onRefresh={loadItems} title={titles[active][0]} subtitle={titles[active][1]} showComposer={active === 'inbox'} status={status} onStatus={setStatus} loading={loadingItems} />;
+  }, [active, items, loadingItems, openDetail, status, user.displayName]);
 
   return <div className="app-shell">
     <Sidebar active={active} onNavigate={onNavigate} user={user} onLogout={onLogout} offline={offline} />
@@ -1096,7 +1201,7 @@ function App({ user, onLogout, onAccountDeleted }: { user: User; onLogout: () =>
       <WorkspaceHeader active={active} onNavigate={onNavigate} offline={offline} />
       <main className="content" aria-live="polite">{page}</main>
     </div>
-    {selectedId && <ItemDetail itemId={selectedId} onClose={() => setSelectedId(null)} onOpen={setSelectedId} onChanged={loadItems} onStatus={setStatus} />}
+    {selectedId && <ItemDetail itemId={selectedId} onClose={closeDetail} onOpen={openDetail} onChanged={loadItems} onStatus={setStatus} />}
     <MobileNav active={active} onNavigate={onNavigate} />
     {status && <button className="toast" onClick={() => setStatus('')} role="status" aria-label="关闭状态提示">{status}<span><Icon name="close" size={15} /></span></button>}
   </div>;

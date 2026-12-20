@@ -142,7 +142,7 @@ export function ReaderPage({
   onStatus
 }: {
   request: Requester;
-  onOpen: (id: string) => void;
+  onOpen: (id: string, trigger?: HTMLElement) => void;
   onStatus: (message: string) => void;
 }) {
   const [status, setStatus] = useState<'all' | 'unread' | 'reading' | 'read' | 'snoozed'>('all');
@@ -177,7 +177,13 @@ export function ReaderPage({
       <button className="secondary-button" onClick={load}>{loading ? '读取中…' : '刷新'}</button>
     </div>
     <div className="queue-tabs">{(['all', 'unread', 'reading', 'snoozed', 'read'] as const).map((value) => <button key={value} className={status === value ? 'queue-tab active' : 'queue-tab'} onClick={() => setStatus(value)}>{({ all: '全部', unread: '未读', reading: '阅读中', snoozed: '已提醒', read: '已读' })[value]}</button>)}</div>
-    {items.length === 0 ? <div className="empty-state compact"><strong>阅读队列为空</strong><p>从内容详情中标记为阅读中，或者给内容设置稍后提醒。</p></div> : <div className="reader-list">{items.map((item) => <article className="reader-card" key={item.id} onClick={() => onOpen(item.id)}>
+    {items.length === 0 ? <div className="empty-state compact"><strong>阅读队列为空</strong><p>从内容详情中标记为阅读中，或者给内容设置稍后提醒。</p></div> : <div className="reader-list">{items.map((item) => <article className="reader-card" key={item.id} tabIndex={0} role="button" aria-label={`打开${item.title || '未命名内容'}`} onClick={(event) => onOpen(item.id, event.currentTarget)} onKeyDown={(event) => {
+      if (event.target instanceof HTMLElement && event.target.closest('button, a, input, textarea, select')) return;
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        onOpen(item.id, event.currentTarget);
+      }
+    }}>
       <div className="reader-card-heading"><div><span className="item-meta">{item.sourceDomain || item.sourceUrl || 'MemoDock 内容'}</span><h3>{item.title || '未命名内容'}</h3></div><span className={`reader-status ${item.readerStatus}`}>{({ unread: '未读', reading: '阅读中', snoozed: '已提醒', read: '已读' })[item.readerStatus ?? 'unread']}</span></div>
       <p>{item.snippet || item.body || '没有正文'}</p>
       <div className="reader-card-footer"><span>{Math.round(Number(item.readProgress ?? 0) * 100)}% · {item.linkStatus === 'changed' ? '快照有更新' : item.linkStatus === 'missing' ? '链接失效' : '来源状态正常'}</span><div><button className="link-button" onClick={(event) => { event.stopPropagation(); void update(item, item.readerStatus === 'read' ? 'unread' : 'read'); }}>{item.readerStatus === 'read' ? '标为未读' : '标为已读'}</button><button className="link-button" onClick={(event) => { event.stopPropagation(); void update(item, 'reading'); }}>继续阅读</button></div></div>
