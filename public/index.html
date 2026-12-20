@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#153b3b">
+    <meta name="description" content="MemoDock 个人知识库">
+    <link rel="manifest" href="/manifest.webmanifest">
+    <link rel="icon" href="/icons/icon.svg">
+    <link rel="stylesheet" href="/styles.css">
+    <title>MemoDock</title>
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="MemoDock 首页">
+        <span class="brand-mark">M</span>
+        <span>MemoDock</span>
+      </a>
+      <div class="sync-indicator" id="sync-indicator" role="status">准备就绪</div>
+    </header>
+
+    <main class="shell">
+      <section class="hero">
+        <div>
+          <p class="eyebrow">个人知识库 · 捕获优先</p>
+          <h1>把看到的内容，留在自己的 Inbox。</h1>
+          <p class="hero-copy">从 Android 分享菜单发送文本、链接、图片或 PDF。离线时内容保存在本机，网络恢复后自动同步。</p>
+        </div>
+        <button class="secondary-button" id="install-button" hidden>安装到主屏幕</button>
+      </section>
+
+      <section class="capture-panel" aria-labelledby="capture-heading">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">快速记录</p>
+            <h2 id="capture-heading">保存到 Inbox</h2>
+          </div>
+          <span class="queue-badge" id="queue-count">0 条待同步</span>
+        </div>
+        <form id="capture-form">
+          <label>
+            标题
+            <input id="capture-title" name="title" maxlength="240" placeholder="给这条记录一个标题">
+          </label>
+          <label>
+            内容或链接
+            <textarea id="capture-body" name="body" rows="5" placeholder="粘贴文本、URL，或写下你的想法"></textarea>
+          </label>
+          <label>
+            来源 URL
+            <input id="capture-url" name="sourceUrl" type="url" inputmode="url" placeholder="https://">
+          </label>
+          <label>
+            附件
+            <input id="capture-files" name="files" type="file" accept="image/*,application/pdf" multiple>
+          </label>
+          <div class="form-actions">
+            <span class="form-message" id="capture-message" role="status"></span>
+            <button class="primary-button" type="submit">保存到 Inbox</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="workspace-grid">
+        <div class="content-column">
+          <div class="section-heading">
+            <div>
+              <p class="eyebrow">最近内容</p>
+              <h2>Inbox</h2>
+            </div>
+            <button class="text-button" id="refresh-button">刷新</button>
+          </div>
+          <div id="inbox-list" class="item-list" aria-live="polite"></div>
+        </div>
+
+        <aside class="side-column">
+          <section class="side-card">
+            <p class="eyebrow">搜索</p>
+            <form id="search-form" class="search-form">
+              <input id="search-input" type="search" placeholder="搜索标题、正文和来源">
+              <button class="primary-button" type="submit">搜索</button>
+            </form>
+            <div id="search-results" class="search-results"></div>
+          </section>
+
+          <section class="side-card">
+            <p class="eyebrow">AI 问答</p>
+            <h3>向你的内容提问</h3>
+            <form id="ask-form">
+              <textarea id="question-input" rows="4" placeholder="例如：我最近保存了哪些关于阅读的内容？"></textarea>
+              <button class="primary-button" type="submit">询问</button>
+            </form>
+            <div id="answer-panel" class="answer-panel" aria-live="polite"></div>
+          </section>
+        </aside>
+      </section>
+    </main>
+
+    <template id="item-template">
+      <article class="item-card">
+        <div class="item-card-header">
+          <div>
+            <p class="item-meta"></p>
+            <h3 class="item-title"></h3>
+          </div>
+          <span class="item-status"></span>
+        </div>
+        <p class="item-body"></p>
+        <div class="item-footer">
+          <a class="item-source" target="_blank" rel="noreferrer"></a>
+          <button class="retry-button" type="button" hidden>重试同步</button>
+        </div>
+      </article>
+    </template>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>
