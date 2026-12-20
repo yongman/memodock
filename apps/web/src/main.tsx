@@ -1,4 +1,4 @@
-import { FormEvent, KeyboardEvent, ReactNode, useEffect, useMemo, useState } from 'react';
+import { FormEvent, KeyboardEvent, ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ReaderPage, ReaderTools, SiteTemplatesPage, VoiceCapture } from './features.js';
 import { createClientId } from './client-id.js';
@@ -315,7 +315,10 @@ function Composer({ onSaved, onStatus }: { onSaved: () => void; onStatus: (messa
 
   const save = async (event: FormEvent) => {
     event.preventDefault();
-    if (!body.trim() && !file) return;
+    if (!body.trim() && !file) {
+      onStatus('写点内容或选择附件后再保存');
+      return;
+    }
     const payload = { title, body, type: file ? (file.type.startsWith('image/') ? 'image' : 'file') : type, contentFormat: format, privacyClass, ...(sourceUrl ? { sourceUrl } : {}) };
     setSaving(true);
     onStatus('正在保存…');
@@ -372,18 +375,26 @@ function Composer({ onSaved, onStatus }: { onSaved: () => void; onStatus: (messa
 }
 
 function ItemCard({ item, onOpen, onFavorite }: { item: Item; onOpen: () => void; onFavorite: () => void }) {
-  return <article className="item-card" onClick={onOpen}>
-    <div className="item-card-top"><span className="item-type">{item.type === 'link' ? '↗' : item.type === 'clip' ? '▣' : item.type === 'image' ? '▧' : '✦'}</span><span className="item-meta">{item.type} · {new Date(item.updatedAt).toLocaleDateString('zh-CN')}</span><button className={`icon-button ${item.isFavorite ? 'selected' : ''}`} onClick={(event) => { event.stopPropagation(); onFavorite(); }} aria-label="收藏">♥</button></div>
+  const typeLabel = item.type === 'link' ? '链接' : item.type === 'clip' ? '剪藏' : item.type === 'image' ? '图片' : item.type === 'file' ? '文件' : '笔记';
+  const openWithKeyboard = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      onOpen();
+    }
+  };
+  return <article className="item-card" onClick={onOpen} onKeyDown={openWithKeyboard} role="button" tabIndex={0} aria-label={`打开${item.title || '未命名笔记'}`}>
+    <div className="item-card-top"><span className="item-type">{item.type === 'link' ? '↗' : item.type === 'clip' ? '▣' : item.type === 'image' ? '▧' : item.type === 'file' ? '□' : '✦'}</span><span className="item-meta">{typeLabel} · {new Date(item.updatedAt).toLocaleDateString('zh-CN')}</span><button className={`icon-button ${item.isFavorite ? 'selected' : ''}`} onClick={(event) => { event.stopPropagation(); onFavorite(); }} aria-label={item.isFavorite ? '取消收藏' : '收藏'} aria-pressed={item.isFavorite}>♥</button></div>
     <h3>{item.title || '未命名笔记'}</h3>
     <p className="item-snippet">{item.snippet || item.body || '没有正文'}</p>
     <div className="item-card-bottom">
       <div className="tag-row">{(item.tags ?? []).slice(0, 3).map((tag) => <span className="tag" key={tag.id}>#{tag.name}</span>)}{item.sourceDomain && <span className="tag source-tag">{item.sourceDomain}</span>}</div>
-      <span className={`index-state ${item.indexStatus === 'failed' ? 'failed' : ''}`}>{item.indexStatus === 'indexed' ? '已索引' : item.indexStatus === 'failed' ? '索引失败' : '索引中'}</span>
+      <span className={`index-state ${item.indexStatus === 'failed' ? 'failed' : ''}`} title={item.indexStatus === 'failed' ? item.indexError ?? '索引失败' : undefined}>{item.indexStatus === 'indexed' ? '已索引' : item.indexStatus === 'failed' ? '索引失败' : '索引中'}</span>
     </div>
   </article>;
 }
 
 function ItemDetail({ itemId, onClose, onOpen, onChanged, onStatus }: { itemId: string; onClose: () => void; onOpen: (id: string) => void; onChanged: () => void; onStatus: (message: string) => void }) {
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
   const [details, setDetails] = useState<ItemDetails | null>(null);
   const [allTags, setAllTags] = useState<Tag[]>([]);
   const [allCollections, setAllCollections] = useState<Collection[]>([]);
@@ -429,6 +440,9 @@ function ItemDetail({ itemId, onClose, onOpen, onChanged, onStatus }: { itemId: 
     window.addEventListener('keydown', closeOnEscape);
     return () => window.removeEventListener('keydown', closeOnEscape);
   }, [onClose]);
+  useEffect(() => {
+    if (details) closeButtonRef.current?.focus();
+  }, [details]);
   if (!details) return <div className="detail-overlay" role="presentation"><aside className="detail-panel" role="dialog" aria-modal="true" aria-label="内容详情"><div className="loading-inline">正在打开内容…</div></aside></div>;
   const item = details.item;
   const save = async () => {
@@ -502,7 +516,7 @@ function ItemDetail({ itemId, onClose, onOpen, onChanged, onStatus }: { itemId: 
   ];
   return <div className="detail-overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
     <aside className="detail-panel" role="dialog" aria-modal="true" aria-label="内容详情">
-    <div className="detail-header"><div><span className="eyebrow">CONTENT DETAIL</span><h2>{item.title || '未命名笔记'}</h2></div><button className="close-button" onClick={onClose} aria-label="关闭详情"><Icon name="close" size={21} /></button></div>
+    <div className="detail-header"><div><span className="eyebrow">CONTENT DETAIL</span><h2>{item.title || '未命名笔记'}</h2></div><button ref={closeButtonRef} className="close-button" onClick={onClose} aria-label="关闭详情"><Icon name="close" size={21} /></button></div>
     <div className="detail-actions"><button className="secondary-button" onClick={() => request(`/api/v1/items/${itemId}/favorite`, { method: 'POST', body: JSON.stringify({ value: !item.isFavorite }) }).then(onChanged)}>{item.isFavorite ? '已收藏' : '收藏'}</button><button className="secondary-button" onClick={() => request(`/api/v1/items/${itemId}/archive`, { method: 'POST', body: JSON.stringify({ archived: item.status !== 'archived' }) }).then(onChanged)}>{item.status === 'archived' ? '移出归档' : '归档'}</button><button className="danger-button" onClick={remove}>删除</button></div>
     <label>标题<input value={title} onChange={(event) => setTitle(event.target.value)} /></label>
     <label>格式<select value={format} onChange={(event) => setFormat(event.target.value)}><option value="plain">纯文本</option><option value="markdown">Markdown</option><option value="code">代码</option></select></label>
@@ -602,7 +616,7 @@ function SearchPage({ onOpen, onStatus }: { onOpen: (id: string) => void; onStat
     <div className="page-heading"><div><p className="eyebrow">SEARCH / FULL TEXT + VECTOR</p><h1>找到你记得的内容</h1><p className="muted">标题、正文、URL、高亮和附件文本都会进入检索范围。</p></div></div>
     <form className="search-bar" onSubmit={search}><span>⌕</span><input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索中文、English、代码、数字或 URL…" /><button type="submit">{loading ? '搜索中…' : '搜索'}</button></form>
     {query && <p className="result-note">关键词与本地向量索引使用加权融合，当前显示 {items.length} 条结果。</p>}
-    <div className="item-grid">{items.map((item) => <ItemCard key={item.id} item={item} onOpen={() => onOpen(item.id)} onFavorite={() => undefined} />)}</div>
+    {loading ? <div className="item-grid" aria-label="正在搜索">{[1, 2].map((entry) => <div className="item-skeleton" key={entry}><span /><span /><span /></div>)}</div> : items.length > 0 ? <div className="item-grid">{items.map((item) => <ItemCard key={item.id} item={item} onOpen={() => onOpen(item.id)} onFavorite={() => undefined} />)}</div> : query ? <div className="empty-state compact"><strong>没有找到匹配内容</strong><p>换一个关键词，或尝试搜索来源域名、代码片段和标签。</p></div> : <div className="empty-state compact"><strong>从搜索开始</strong><p>输入一个关键词，MemoDock 会在标题、正文、来源和附件文本中查找。</p></div>}
   </div>;
 }
 
@@ -986,8 +1000,13 @@ function App({ user, onLogout, onAccountDeleted }: { user: User; onLogout: () =>
       const data = await request(`/api/v1/items?view=${active}`);
       setItems(data.items);
       cacheItems(data.items);
-    } catch {
-      if (!navigator.onLine) setItems(cachedItems());
+    } catch (error) {
+      if (!navigator.onLine) {
+        setItems(cachedItems());
+        setStatus('当前离线，已显示最近缓存的内容');
+      } else {
+        setStatus(error instanceof Error ? error.message : '内容读取失败，请重试');
+      }
     } finally {
       setLoadingItems(false);
     }
@@ -1055,11 +1074,11 @@ function App({ user, onLogout, onAccountDeleted }: { user: User; onLogout: () =>
     <Sidebar active={active} onNavigate={onNavigate} user={user} onLogout={onLogout} offline={offline} />
     <div className="workspace">
       <WorkspaceHeader active={active} onNavigate={onNavigate} offline={offline} />
-      <main className="content">{page}</main>
+      <main className="content" aria-live="polite">{page}</main>
     </div>
     {selectedId && <ItemDetail itemId={selectedId} onClose={() => setSelectedId(null)} onOpen={setSelectedId} onChanged={loadItems} onStatus={setStatus} />}
     <MobileNav active={active} onNavigate={onNavigate} />
-    {status && <button className="toast" onClick={() => setStatus('')} role="status">{status}<span><Icon name="close" size={15} /></span></button>}
+    {status && <button className="toast" onClick={() => setStatus('')} role="status" aria-label="关闭状态提示">{status}<span><Icon name="close" size={15} /></span></button>}
   </div>;
 }
 
