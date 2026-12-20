@@ -19,6 +19,16 @@ test('API capture, idempotency, hybrid search, citations and deletion cleanup', 
     assert.ok(cookie);
     const sessionCookie = Array.isArray(cookie) ? cookie[0].split(';')[0] : cookie.split(';')[0];
 
+    const invalidCapture = await app.inject({
+      method: 'POST',
+      url: '/api/v1/items',
+      headers: { cookie: sessionCookie },
+      payload: { title: 'missing body' }
+    });
+    assert.equal(invalidCapture.statusCode, 400);
+    assert.equal(invalidCapture.json().error.code, 'validation_error');
+    assert.match(invalidCapture.json().error.message, /validation/i);
+
     const payload = {
       title: 'Integration URL note',
       body: '中文资料 with code and https://integration.example/reference',
@@ -49,6 +59,15 @@ test('API capture, idempotency, hybrid search, citations and deletion cleanup', 
     });
     assert.equal(search.statusCode, 200);
     assert.equal(search.json().items[0].id, itemId);
+
+    const zipExport = await app.inject({
+      method: 'GET',
+      url: '/api/v1/export?format=zip',
+      headers: { cookie: sessionCookie }
+    });
+    assert.equal(zipExport.statusCode, 200);
+    assert.equal(zipExport.headers['content-type'], 'application/zip');
+    assert.deepEqual([...zipExport.rawPayload.subarray(0, 2)], [0x50, 0x4b]);
 
     const answer = await app.inject({
       method: 'POST',

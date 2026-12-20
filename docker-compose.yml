@@ -112,4 +112,6 @@ networks:
   backend:
 volumes:
   postgres-data:
+    name: ${COMPOSE_PROJECT_NAME:-memodock}_postgres-data
   minio-data:
+    name: ${COMPOSE_PROJECT_NAME:-memodock}_minio-data

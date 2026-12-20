@@ -12,10 +12,14 @@
     "dev": "concurrently \"npm run dev --workspace @memodock/api\" \"npm run dev --workspace @memodock/web\"",
     "migrate": "node scripts/migrate.mjs",
     "test": "npm run test --workspace @memodock/api",
-    "typecheck": "npm run typecheck --workspace @memodock/api && npm run typecheck --workspace @memodock/web"
+    "typecheck": "npm run typecheck --workspace @memodock/api && npm run typecheck --workspace @memodock/web",
+    "test:pwa": "node --test test/**/*.test.js",
+    "serve": "python3 -m http.server 4173",
+    "test:extension": "node --test extension/test/*.test.js"
   },
   "devDependencies": {
     "@types/bcryptjs": "^2.4.6",
     "concurrently": "^9.1.2"
-  }
+  },
+  "type": "module"
 }
