@@ -5,12 +5,28 @@ import { z } from 'zod';
 import { answerWithEvidence, createConversation, lineDiff } from './ai.js';
 import { config } from './config.js';
 import { pool } from './db.js';
-import { EMBEDDING_DIMENSIONS, normalizeSearchText, vectorLiteral } from './embedding.js';
+import { EMBEDDING_DIMENSIONS, createLocalEmbedding, normalizeSearchText, vectorLiteral } from './embedding.js';
 import { AppError } from './errors.js';
+import {
+  allowedOllamaHosts,
+  assertProviderUrlSafe,
+  createCsrfToken,
+  csrfTokensMatch,
+  encryptProviderKey,
+  isActiveContentType,
+  safeAttachmentContentType,
+  safeAttachmentFilename
+} from './security.js';
 import { createSession, destroySession, hashPassword, requireSessionUser, requireUser, verifyPassword } from './auth.js';
-import { encryptSecret } from './secrets.js';
 import { getPrivacyPolicy, normalizePrivacyClass, type PrivacyClass } from './privacy.js';
 import { createEmbeddingForProvider, getProviderConfig, providerFingerprint } from './providers.js';
+import {
+  applySiteTemplate,
+  contentHash as mediaContentHash,
+  splitMediaText,
+  templateMatchesDomain,
+  type SiteTemplateRules
+} from './media.js';
 
 const credentialsSchema = z.object({
   email: z.string().email().transform((value) => value.toLowerCase()),
@@ -25,6 +41,24 @@ const itemSchema = z.object({
   contentFormat: z.enum(['plain', 'markdown', 'code']).default('plain'),
   sourceUrl: z.string().url().max(2_048).optional(),
   privacyClass: z.enum(['standard', 'sensitive', 'local_only']).optional(),
+  sourceTitle: z.string().trim().max(500).optional(),
+  sourceAuthor: z.string().trim().max(500).optional(),
+  sourcePublishedAt: z.string().datetime().optional(),
+  sourceMetadata: z.record(z.string(), z.string()).default({}),
+  captureMethod: z.string().trim().min(1).max(80).default('web'),
+  capture: z.object({
+    author: z.string().optional(),
+    published_at: z.string().optional(),
+    site_name: z.string().optional(),
+    selection_text: z.string().optional(),
+    selection_context: z.string().optional(),
+    snapshot_html: z.string().max(2_000_000).optional(),
+    content_type: z.string().optional(),
+    capture_method: z.string().optional(),
+    canonical_url: z.string().optional(),
+    captured_at: z.string().optional(),
+    extraction_error: z.string().optional()
+  }).passthrough().optional(),
   idempotencyKey: z.string().trim().min(8).max(200).optional()
 });
 
@@ -81,7 +115,23 @@ const evaluationQuestionSchema = z.object({
 
 const organizationModelVersion = 'local-heuristic-v1';
 
-function setSessionCookie(reply: FastifyReply, token: string) {
+const siteTemplateRulesSchema = z.object({
+  title: z.string().trim().max(200).optional(),
+  author: z.string().trim().max(200).optional(),
+  publishedAt: z.string().trim().max(200).optional(),
+  selection: z.string().trim().max(200).optional(),
+  metadata: z.record(z.string(), z.string()).optional().default({})
+});
+
+const siteTemplateSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+  domainPattern: z.string().trim().min(1).max(255),
+  rules: siteTemplateRulesSchema.default({ metadata: {} }),
+  enabled: z.boolean().default(true)
+});
+
+function setSessionCookies(reply: FastifyReply, token: string) {
+  const csrfToken = createCsrfToken();
   reply.setCookie(config.SESSION_COOKIE_NAME, token, {
     httpOnly: true,
     sameSite: 'lax',
@@ -89,6 +139,14 @@ function setSessionCookie(reply: FastifyReply, token: string) {
     path: '/',
     maxAge: config.SESSION_TTL_DAYS * 24 * 60 * 60
   });
+  reply.setCookie(config.CSRF_COOKIE_NAME, csrfToken, {
+    httpOnly: false,
+    sameSite: 'lax',
+    secure: config.NODE_ENV === 'production',
+    path: '/',
+    maxAge: config.SESSION_TTL_DAYS * 24 * 60 * 60
+  });
+  return csrfToken;
 }
 
 function normalizedSource(sourceUrl?: string) {
@@ -189,6 +247,13 @@ async function itemById(ownerId: string, itemId: string, includeDeleted = false)
             i.source_url AS "sourceUrl", i.normalized_url AS "normalizedUrl",
             i.source_title AS "sourceTitle", i.source_author AS "sourceAuthor",
             i.source_published_at AS "sourcePublishedAt", i.source_domain AS "sourceDomain",
+            i.source_metadata AS "sourceMetadata", i.capture_method AS "captureMethod",
+            i.source_snapshot AS "sourceSnapshot", i.source_snapshot_hash AS "sourceSnapshotHash",
+            i.source_snapshot_fetched_at AS "sourceSnapshotFetchedAt",
+            i.source_snapshot_version AS "sourceSnapshotVersion",
+            i.reader_status AS "readerStatus", i.read_progress AS "readProgress",
+            i.read_at AS "readAt", i.remind_at AS "remindAt",
+            i.reader_settings AS "readerSettings", i.link_status AS "linkStatus",
             i.privacy_class AS "privacyClass",
             i.status, i.is_favorite AS "isFavorite", i.capture_status AS "captureStatus",
             i.index_status AS "indexStatus", i.index_error AS "indexError",
@@ -279,6 +344,12 @@ async function findItems(ownerId: string, input: SearchInput) {
   const result = await pool.query(
     `SELECT i.id, i.title, i.body, i.type, i.content_format AS "contentFormat",
             i.source_url AS "sourceUrl", i.source_domain AS "sourceDomain",
+            i.source_title AS "sourceTitle", i.source_author AS "sourceAuthor",
+            i.source_published_at AS "sourcePublishedAt",
+            i.source_metadata AS "sourceMetadata", i.capture_method AS "captureMethod",
+            i.reader_status AS "readerStatus", i.read_progress AS "readProgress",
+            i.read_at AS "readAt", i.remind_at AS "remindAt",
+            i.reader_settings AS "readerSettings", i.link_status AS "linkStatus",
             i.privacy_class AS "privacyClass",
             i.status, i.is_favorite AS "isFavorite", i.capture_status AS "captureStatus",
             i.index_status AS "indexStatus", i.index_error AS "indexError",
@@ -356,7 +427,62 @@ function tokenHash(token: string) {
   return createHash('sha256').update(`${config.API_TOKEN_SECRET}:${token}`).digest('hex');
 }
 
+async function siteTemplateForDomain(ownerId: string, domain: string) {
+  const result = await pool.query(
+    `SELECT id, name, domain_pattern AS "domainPattern", rules, enabled,
+            created_at AS "createdAt", updated_at AS "updatedAt"
+     FROM site_templates
+     WHERE owner_id = $1 AND enabled = true
+     ORDER BY length(domain_pattern) DESC, updated_at DESC`,
+    [ownerId]
+  );
+  return result.rows.find((template) => templateMatchesDomain(template.domainPattern, domain)) ?? null;
+}
+
+async function insertMediaChunks(
+  client: import('pg').PoolClient,
+  ownerId: string,
+  itemId: string,
+  text: string,
+  pages: string[] | undefined,
+  source: string,
+  attachmentId?: string
+) {
+  const chunks = splitMediaText(text, pages);
+  await client.query('DELETE FROM document_chunks WHERE item_id = $1 AND owner_id = $2', [itemId, ownerId]);
+  for (const [index, chunk] of chunks.entries()) {
+    await client.query(
+      `INSERT INTO document_chunks (item_id, owner_id, chunk_index, content, locator)
+       VALUES ($1, $2, $3, $4, $5::jsonb)`,
+      [
+        itemId,
+        ownerId,
+        index,
+        chunk,
+        JSON.stringify({
+          source,
+          ...(pages?.length || chunks.length > 1 ? { page: index + 1 } : {}),
+          ...(attachmentId ? { attachmentId } : {})
+        })
+      ]
+    );
+  }
+  return chunks;
+}
+
 export async function registerRoutes(app: FastifyInstance) {
+  app.addHook('preHandler', async (request) => {
+    if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method)) return;
+    if (!request.url.startsWith('/api/v1/')) return;
+    if (request.url.startsWith('/api/v1/auth/register') || request.url.startsWith('/api/v1/auth/login')) return;
+    if (request.headers.authorization?.startsWith('Bearer ')) return;
+    const received = request.headers['x-csrf-token'];
+    const receivedToken = Array.isArray(received) ? received[0] : received;
+    if (!csrfTokensMatch(request.cookies[config.CSRF_COOKIE_NAME], receivedToken)) {
+      throw new AppError('csrf_invalid', 'A valid CSRF token is required for this request', 403);
+    }
+  });
+
   app.get('/healthz', async (_request, reply) => {
     try {
       await pool.query('SELECT 1');
@@ -378,8 +504,8 @@ export async function registerRoutes(app: FastifyInstance) {
       );
       const user = result.rows[0];
       const token = await createSession(user.id);
-      setSessionCookie(reply, token);
-      return reply.status(201).send({ user });
+      const csrfToken = setSessionCookies(reply, token);
+      return reply.status(201).send({ user, csrfToken });
     } catch (error: any) {
       if (error?.code === '23505') throw new AppError('email_taken', 'An account with this email already exists', 409);
       throw error;
@@ -398,17 +524,117 @@ export async function registerRoutes(app: FastifyInstance) {
       throw new AppError('invalid_credentials', 'Email or password is incorrect', 401);
     }
     const token = await createSession(user.id);
-    setSessionCookie(reply, token);
-    return { user: { id: user.id, email: user.email, displayName: user.displayName } };
+    const csrfToken = setSessionCookies(reply, token);
+    return { user: { id: user.id, email: user.email, displayName: user.displayName }, csrfToken };
   });
 
   app.post('/api/v1/auth/logout', async (request, reply) => {
     await destroySession(request.cookies[config.SESSION_COOKIE_NAME]);
     reply.clearCookie(config.SESSION_COOKIE_NAME, { path: '/' });
+    reply.clearCookie(config.CSRF_COOKIE_NAME, { path: '/' });
     return reply.status(204).send();
   });
 
-  app.get('/api/v1/auth/me', async (request) => ({ user: await requireUser(request) }));
+  app.get('/api/v1/auth/me', async (request, reply) => {
+    const user = await requireUser(request);
+    const csrfToken = request.cookies[config.CSRF_COOKIE_NAME] ?? createCsrfToken();
+    if (!request.cookies[config.CSRF_COOKIE_NAME]) {
+      reply.setCookie(config.CSRF_COOKIE_NAME, csrfToken, {
+        httpOnly: false,
+        sameSite: 'lax',
+        secure: config.NODE_ENV === 'production',
+        path: '/',
+        maxAge: config.SESSION_TTL_DAYS * 24 * 60 * 60
+      });
+    }
+    return { user, csrfToken };
+  });
+
+  app.get('/api/v1/site-templates', async (request) => {
+    const user = await requireUser(request);
+    const result = await pool.query(
+      `SELECT id, name, domain_pattern AS "domainPattern", rules, enabled,
+              created_at AS "createdAt", updated_at AS "updatedAt"
+       FROM site_templates WHERE owner_id = $1
+       ORDER BY enabled DESC, domain_pattern`,
+      [user.id]
+    );
+    return { templates: result.rows };
+  });
+
+  app.post('/api/v1/site-templates', async (request, reply) => {
+    const user = await requireUser(request);
+    const input = siteTemplateSchema.parse(request.body);
+    const result = await pool.query(
+      `INSERT INTO site_templates (owner_id, name, domain_pattern, rules, enabled)
+       VALUES ($1, $2, $3, $4::jsonb, $5)
+       ON CONFLICT (owner_id, domain_pattern) DO UPDATE SET
+         name = EXCLUDED.name, rules = EXCLUDED.rules, enabled = EXCLUDED.enabled
+       RETURNING id, name, domain_pattern AS "domainPattern", rules, enabled,
+                 created_at AS "createdAt", updated_at AS "updatedAt"`,
+      [user.id, input.name, input.domainPattern.toLowerCase(), JSON.stringify(input.rules), input.enabled]
+    );
+    return reply.status(201).send({ template: result.rows[0] });
+  });
+
+  app.patch('/api/v1/site-templates/:templateId', async (request) => {
+    const user = await requireUser(request);
+    const { templateId } = request.params as { templateId: string };
+    const input = siteTemplateSchema.partial().parse(request.body);
+    const current = await pool.query(
+      `SELECT id, name, domain_pattern AS "domainPattern", rules, enabled
+       FROM site_templates WHERE id = $1 AND owner_id = $2`,
+      [templateId, user.id]
+    );
+    if (!current.rows[0]) throw new AppError('site_template_not_found', 'Site template was not found', 404);
+    const next = { ...current.rows[0], ...input };
+    const result = await pool.query(
+      `UPDATE site_templates
+       SET name = $1, domain_pattern = $2, rules = $3::jsonb, enabled = $4
+       WHERE id = $5 AND owner_id = $6
+       RETURNING id, name, domain_pattern AS "domainPattern", rules, enabled,
+                 created_at AS "createdAt", updated_at AS "updatedAt"`,
+      [next.name, next.domainPattern.toLowerCase(), JSON.stringify(next.rules), next.enabled, templateId, user.id]
+    );
+    return { template: result.rows[0] };
+  });
+
+  app.delete('/api/v1/site-templates/:templateId', async (request, reply) => {
+    const user = await requireUser(request);
+    const { templateId } = request.params as { templateId: string };
+    await pool.query('DELETE FROM site_templates WHERE id = $1 AND owner_id = $2', [templateId, user.id]);
+    return reply.status(204).send();
+  });
+
+  app.post('/api/v1/site-templates/:templateId/reset', async (request, reply) => {
+    const user = await requireUser(request);
+    const { templateId } = request.params as { templateId: string };
+    await pool.query('DELETE FROM site_templates WHERE id = $1 AND owner_id = $2', [templateId, user.id]);
+    return reply.status(204).send();
+  });
+
+  app.post('/api/v1/site-templates/preview', async (request) => {
+    const user = await requireUser(request);
+    const input = z.object({
+      domain: z.string().trim().min(1).max(255),
+      html: z.string().max(2_000_000),
+      selection: z.string().max(50_000).default(''),
+      metadata: z.record(z.string(), z.string()).default({}),
+      rules: siteTemplateRulesSchema.optional()
+    }).parse(request.body);
+    const template = input.rules
+      ? { rules: input.rules, name: 'preview', domainPattern: input.domain }
+      : await siteTemplateForDomain(user.id, input.domain);
+    const rules = (template?.rules ?? {}) as SiteTemplateRules;
+    return {
+      template: template ? {
+        id: (template as { id?: string }).id ?? null,
+        name: template.name,
+        domainPattern: template.domainPattern
+      } : null,
+      extracted: applySiteTemplate(rules, input)
+    };
+  });
 
   app.get('/api/v1/items', async (request) => {
     const user = await requireUser(request, 'items:read');
@@ -657,6 +883,16 @@ export async function registerRoutes(app: FastifyInstance) {
       if (existing.rows[0]) return reply.status(200).send(existing.rows[0].response);
     }
 
+    const capture = input.capture;
+    const captureMethod = input.captureMethod === 'web' ? (capture?.capture_method ?? 'web') : input.captureMethod;
+    const sourceMetadata = {
+      ...input.sourceMetadata,
+      ...(capture?.site_name ? { siteName: capture.site_name } : {}),
+      ...(capture?.selection_text ? { selectionText: capture.selection_text } : {}),
+      ...(capture?.selection_context ? { selectionContext: capture.selection_context } : {}),
+      ...(capture?.content_type ? { contentType: capture.content_type } : {}),
+      ...(capture?.extraction_error ? { extractionError: capture.extraction_error } : {})
+    };
     const source = normalizedSource(input.sourceUrl);
     const embedding = await embeddingForItem(user.id, input.title, input.body);
     const client = await pool.connect();
@@ -665,17 +901,25 @@ export async function registerRoutes(app: FastifyInstance) {
       const itemResult = await client.query(
         `INSERT INTO knowledge_items
           (owner_id, title, body, type, content_format, source_url, normalized_url, source_domain,
+           source_title, source_author, source_published_at, source_metadata, capture_method,
            content_hash, embedding, embedding_model, embedding_version, embedding_dimensions,
            privacy_class, capture_status, index_status)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::vector, $11, $12, $13, $14, 'captured', 'indexed')
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13,
+                 $14, $15::vector, $16, $17, $18, $19, 'captured', 'indexed')
          RETURNING id, title, body, type, content_format AS "contentFormat",
                    source_url AS "sourceUrl", source_domain AS "sourceDomain",
-                   privacy_class AS "privacyClass", status,
+                   source_title AS "sourceTitle", source_author AS "sourceAuthor",
+                   source_published_at AS "sourcePublishedAt",
+                   source_metadata AS "sourceMetadata", capture_method AS "captureMethod",
+                   reader_status AS "readerStatus", read_progress AS "readProgress",
+                   link_status AS "linkStatus", privacy_class AS "privacyClass", status,
                    is_favorite AS "isFavorite", capture_status AS "captureStatus",
                    index_status AS "indexStatus", created_at AS "createdAt", updated_at AS "updatedAt"`,
         [
           user.id, input.title, input.body, input.type, input.contentFormat,
           source.sourceUrl, source.normalizedUrl, source.sourceDomain,
+          input.sourceTitle ?? null, input.sourceAuthor ?? capture?.author ?? null, input.sourcePublishedAt ?? null,
+          JSON.stringify(sourceMetadata), captureMethod,
           contentHash(input.title, input.body, input.sourceUrl), embedding.vector,
           embedding.model, embedding.version, embedding.dimensions, privacyClass
         ]
@@ -686,6 +930,22 @@ export async function registerRoutes(app: FastifyInstance) {
          VALUES ($1, $2, $3, $4, 1)`,
         [created.id, user.id, input.title, input.body]
       );
+      if (capture?.snapshot_html) {
+        const snapshotHash = mediaContentHash(capture.snapshot_html);
+        await client.query(
+          `INSERT INTO item_snapshots
+             (item_id, owner_id, version, content, content_hash, source_url, content_type, change_status)
+           VALUES ($1, $2, 1, $3, $4, $5, $6, 'initial')`,
+          [created.id, user.id, capture.snapshot_html, snapshotHash, input.sourceUrl ?? null, capture.content_type ?? 'text/html']
+        );
+        await client.query(
+          `UPDATE knowledge_items
+           SET source_snapshot = $1, source_snapshot_hash = $2,
+               source_snapshot_fetched_at = now(), source_snapshot_version = 1
+           WHERE id = $3 AND owner_id = $4`,
+          [capture.snapshot_html, snapshotHash, created.id, user.id]
+        );
+      }
       await createSyncEvent(client, user.id, 'item', created.id, 'create', created);
       const response = { item: created };
       if (idempotencyKey) {
@@ -694,6 +954,104 @@ export async function registerRoutes(app: FastifyInstance) {
            VALUES ($1, $2, $3::jsonb)
            ON CONFLICT (owner_id, key) DO NOTHING`,
           [user.id, idempotencyKey, JSON.stringify(response)]
+        );
+      }
+      await client.query('COMMIT');
+      return reply.status(201).send(response);
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  });
+
+  app.post('/api/v1/voice/capture', async (request, reply) => {
+    const user = await requireUser(request);
+    const fields: Record<string, string> = {};
+    let audio: { filename: string; mimetype: string; data: Buffer } | undefined;
+    for await (const part of (request as FastifyRequest & { parts: () => AsyncIterable<any> }).parts()) {
+      if (part.type === 'file') {
+        if (part.fieldname !== 'audio') continue;
+        audio = { filename: part.filename, mimetype: part.mimetype, data: await part.toBuffer() };
+      } else {
+        fields[part.fieldname] = String(part.value ?? '');
+      }
+    }
+    const transcript = fields.transcript?.trim() ?? '';
+    if (!transcript) throw new AppError('voice_transcript_required', 'A transcript is required for the editable voice draft', 400);
+    const idempotencyKey = fields.idempotencyKey || request.headers['idempotency-key'];
+    const key = Array.isArray(idempotencyKey) ? idempotencyKey[0] : idempotencyKey;
+    if (key) {
+      const existing = await pool.query<{ response: unknown }>(
+        `SELECT response FROM idempotency_keys WHERE owner_id = $1 AND key = $2 AND expires_at > now()`,
+        [user.id, key]
+      );
+      if (existing.rows[0]) return reply.status(200).send(existing.rows[0].response);
+    }
+    const title = fields.title?.trim() || `语音记录 · ${new Date().toLocaleString('zh-CN')}`;
+    const sourceUrl = fields.sourceUrl?.trim() || undefined;
+    const source = normalizedSource(sourceUrl);
+    const keepAudio = fields.keepAudio !== 'false';
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const itemResult = await client.query(
+        `INSERT INTO knowledge_items
+          (owner_id, title, body, type, content_format, source_url, normalized_url, source_domain,
+           source_metadata, capture_method, content_hash, embedding, capture_status, index_status)
+         VALUES ($1, $2, $3, 'file', 'plain', $4, $5, $6, $7::jsonb, 'voice', $8, $9::vector, 'processed', 'indexed')
+         RETURNING id, title, body, type, content_format AS "contentFormat",
+                   source_url AS "sourceUrl", source_metadata AS "sourceMetadata",
+                   capture_method AS "captureMethod", capture_status AS "captureStatus",
+                   index_status AS "indexStatus", reader_status AS "readerStatus",
+                   read_progress AS "readProgress", created_at AS "createdAt", updated_at AS "updatedAt"`,
+        [
+          user.id,
+          title,
+          transcript,
+          source.sourceUrl,
+          source.normalizedUrl,
+          source.sourceDomain,
+          JSON.stringify({
+            transcription: {
+              provider: fields.provider || 'browser-speech',
+              editableDraft: true,
+              processedAt: new Date().toISOString()
+            }
+          }),
+          contentHash(title, transcript, sourceUrl),
+          `[${createLocalEmbedding(`${title}\n${transcript}`).join(',')}]`
+        ]
+      );
+      const item = itemResult.rows[0];
+      await client.query(
+        `INSERT INTO item_revisions (item_id, owner_id, title, body, revision_number)
+         VALUES ($1, $2, $3, $4, 1)`,
+        [item.id, user.id, title, transcript]
+      );
+      let attachment;
+      if (audio && keepAudio) {
+        const attachmentResult = await client.query(
+          `INSERT INTO attachments (item_id, owner_id, storage_key, file_name, content_type, byte_size, data)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
+           RETURNING id, file_name AS "fileName", content_type AS "contentType",
+                     byte_size AS "byteSize", created_at AS "createdAt"`,
+          [item.id, user.id, `db:${randomUUID()}`, audio.filename.slice(0, 255), audio.mimetype, audio.data.byteLength, audio.data]
+        );
+        attachment = attachmentResult.rows[0];
+      }
+      await createSyncEvent(client, user.id, 'item', item.id, 'voice_capture', {
+        captureMethod: 'voice',
+        hasAudio: Boolean(attachment)
+      });
+      const response = { item, attachment: attachment ?? null, transcriptProvider: fields.provider || 'browser-speech' };
+      if (key) {
+        await client.query(
+          `INSERT INTO idempotency_keys (owner_id, key, response)
+           VALUES ($1, $2, $3::jsonb)
+           ON CONFLICT (owner_id, key) DO NOTHING`,
+          [user.id, key, JSON.stringify(response)]
         );
       }
       await client.query('COMMIT');
@@ -716,6 +1074,11 @@ export async function registerRoutes(app: FastifyInstance) {
     const nextFormat = input.contentFormat ?? current.contentFormat;
     const nextSourceUrl = input.sourceUrl ?? current.sourceUrl;
     const nextPrivacyClass = normalizePrivacyClass(input.privacyClass, current.privacyClass as PrivacyClass);
+    const nextSourceTitle = input.sourceTitle ?? current.sourceTitle;
+    const nextSourceAuthor = input.sourceAuthor ?? current.sourceAuthor;
+    const nextSourcePublishedAt = input.sourcePublishedAt ?? current.sourcePublishedAt;
+    const nextSourceMetadata = input.sourceMetadata ?? current.sourceMetadata ?? {};
+    const nextCaptureMethod = input.captureMethod ?? current.captureMethod ?? 'web';
     const source = normalizedSource(nextSourceUrl ?? undefined);
     const changedContent = nextTitle !== current.title || nextBody !== current.body || nextFormat !== current.contentFormat;
     const client = await pool.connect();
@@ -725,19 +1088,26 @@ export async function registerRoutes(app: FastifyInstance) {
       const result = await client.query(
         `UPDATE knowledge_items
          SET title = $1, body = $2, content_format = $3, source_url = $4, normalized_url = $5,
-             source_domain = $6, content_hash = $7, embedding = $8::vector,
-             embedding_model = $9, embedding_version = $10, embedding_dimensions = $11,
-             privacy_class = $12, status = $13, is_favorite = $14,
+             source_domain = $6, source_title = $7, source_author = $8,
+             source_published_at = $9, source_metadata = $10::jsonb, capture_method = $11,
+             content_hash = $12, embedding = $13::vector,
+             embedding_model = $14, embedding_version = $15, embedding_dimensions = $16,
+             privacy_class = $17, status = $18, is_favorite = $19,
              index_status = 'indexed', index_error = NULL
-         WHERE id = $15 AND owner_id = $16 AND deleted_at IS NULL
+         WHERE id = $20 AND owner_id = $21 AND deleted_at IS NULL
          RETURNING id, title, body, type, content_format AS "contentFormat",
                    source_url AS "sourceUrl", source_domain AS "sourceDomain",
-                   privacy_class AS "privacyClass", status,
+                   source_title AS "sourceTitle", source_author AS "sourceAuthor",
+                   source_published_at AS "sourcePublishedAt",
+                   source_metadata AS "sourceMetadata", capture_method AS "captureMethod",
+                   reader_status AS "readerStatus", read_progress AS "readProgress",
+                   link_status AS "linkStatus", privacy_class AS "privacyClass", status,
                    is_favorite AS "isFavorite", capture_status AS "captureStatus",
                    index_status AS "indexStatus", created_at AS "createdAt", updated_at AS "updatedAt"`,
         [
           nextTitle, nextBody, nextFormat, source.sourceUrl, source.normalizedUrl, source.sourceDomain,
-          contentHash(nextTitle, nextBody, nextSourceUrl ?? undefined),
+          nextSourceTitle, nextSourceAuthor, nextSourcePublishedAt, JSON.stringify(nextSourceMetadata),
+          nextCaptureMethod, contentHash(nextTitle, nextBody, nextSourceUrl ?? undefined),
           embedding.vector, embedding.model, embedding.version, embedding.dimensions,
           nextPrivacyClass, input.status ?? current.status, input.isFavorite ?? current.isFavorite,
           itemId, user.id
@@ -846,6 +1216,296 @@ export async function registerRoutes(app: FastifyInstance) {
       [itemId, user.id]
     );
     return { revisions: result.rows };
+  });
+
+  app.get('/api/v1/reading-queue', async (request) => {
+    const user = await requireUser(request);
+    const input = z.object({
+      status: z.enum(['all', 'unread', 'reading', 'read', 'snoozed']).default('all'),
+      limit: z.coerce.number().int().min(1).max(100).default(50)
+    }).parse(request.query);
+    const result = await pool.query(
+      `SELECT i.id, i.title, i.body, i.type, i.content_format AS "contentFormat",
+              i.source_url AS "sourceUrl", i.source_title AS "sourceTitle",
+              i.source_author AS "sourceAuthor", i.source_domain AS "sourceDomain",
+              i.source_snapshot_version AS "sourceSnapshotVersion",
+              i.reader_status AS "readerStatus", i.read_progress AS "readProgress",
+              i.read_at AS "readAt", i.remind_at AS "remindAt",
+              i.reader_settings AS "readerSettings", i.link_status AS "linkStatus",
+              i.last_link_check_at AS "lastLinkCheckAt", i.updated_at AS "updatedAt",
+              COALESCE(NULLIF(substring(i.body from 1 for 360), ''), '没有正文') AS snippet
+       FROM knowledge_items i
+       WHERE i.owner_id = $1 AND i.deleted_at IS NULL AND i.status <> 'archived'
+         AND ($2 = 'all' OR i.reader_status = $2)
+       ORDER BY CASE WHEN i.remind_at IS NOT NULL AND i.remind_at <= now() THEN 0 ELSE 1 END,
+                i.updated_at DESC
+       LIMIT $3`,
+      [user.id, input.status, input.limit]
+    );
+    return { items: result.rows };
+  });
+
+  app.post('/api/v1/items/:itemId/reader', async (request) => {
+    const user = await requireUser(request);
+    const { itemId } = request.params as { itemId: string };
+    await requireItem(user.id, itemId);
+    const input = z.object({
+      status: z.enum(['unread', 'reading', 'read', 'snoozed']).optional(),
+      progress: z.number().min(0).max(1).optional(),
+      remindAt: z.string().datetime().nullable().optional(),
+      settings: z.object({
+        fontSize: z.number().int().min(12).max(32).optional(),
+        dark: z.boolean().optional(),
+        lineHeight: z.number().min(1).max(2.5).optional()
+      }).passthrough().optional()
+    }).parse(request.body);
+    const nextStatus = input.status ?? (input.progress === 1 ? 'read' : 'reading');
+    const nextProgress = input.progress ?? (nextStatus === 'read' ? 1 : undefined);
+    const result = await pool.query(
+      `UPDATE knowledge_items
+       SET reader_status = $1,
+           read_progress = COALESCE($2, read_progress),
+           read_at = CASE WHEN $1 = 'read' THEN COALESCE(read_at, now()) ELSE read_at END,
+           remind_at = CASE WHEN $3::boolean THEN $4::timestamptz ELSE remind_at END,
+           reader_settings = COALESCE($5::jsonb, reader_settings)
+       WHERE id = $6 AND owner_id = $7 AND deleted_at IS NULL
+       RETURNING id, reader_status AS "readerStatus", read_progress AS "readProgress",
+                 read_at AS "readAt", remind_at AS "remindAt",
+                 reader_settings AS "readerSettings"`,
+      [
+        nextStatus,
+        nextProgress ?? null,
+        input.remindAt !== undefined,
+        input.remindAt ?? null,
+        input.settings ? JSON.stringify(input.settings) : null,
+        itemId,
+        user.id
+      ]
+    );
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await createSyncEvent(client, user.id, 'item', itemId, 'reader_update', result.rows[0]);
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+    return { reader: result.rows[0] };
+  });
+
+  app.get('/api/v1/items/:itemId/snapshots', async (request) => {
+    const user = await requireUser(request);
+    const { itemId } = request.params as { itemId: string };
+    await requireItem(user.id, itemId);
+    const result = await pool.query(
+      `SELECT id, version, content_hash AS "contentHash", source_url AS "sourceUrl",
+              content_type AS "contentType", captured_at AS "capturedAt",
+              change_status AS "changeStatus", length(content)::int AS "contentLength"
+       FROM item_snapshots WHERE item_id = $1 AND owner_id = $2
+       ORDER BY version DESC`,
+      [itemId, user.id]
+    );
+    return { snapshots: result.rows };
+  });
+
+  app.post('/api/v1/items/:itemId/snapshot', async (request, reply) => {
+    const user = await requireUser(request);
+    const { itemId } = request.params as { itemId: string };
+    const item = await requireItem(user.id, itemId);
+    const input = z.object({
+      content: z.string().max(2_000_000).optional(),
+      sourceUrl: z.string().url().max(2_048).optional(),
+      contentType: z.string().trim().max(120).default('text/html'),
+      linkStatus: z.enum(['active', 'changed', 'missing', 'blocked', 'error']).default('active')
+    }).parse(request.body);
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const snapshotHash = input.content === undefined ? item.sourceSnapshotHash : mediaContentHash(input.content);
+      const hasNewSnapshot = input.content !== undefined && snapshotHash !== item.sourceSnapshotHash;
+      const changed = Boolean(hasNewSnapshot && item.sourceSnapshotHash);
+      const version = Number(item.sourceSnapshotVersion ?? 0) + (hasNewSnapshot ? 1 : 0);
+      if (hasNewSnapshot) {
+        await client.query(
+          `INSERT INTO item_snapshots
+             (item_id, owner_id, version, content, content_hash, source_url, content_type, change_status)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+          [
+            itemId,
+            user.id,
+            version,
+            input.content,
+            snapshotHash,
+            input.sourceUrl ?? item.sourceUrl,
+            input.contentType,
+            item.sourceSnapshotVersion ? 'changed' : 'initial'
+          ]
+        );
+      }
+      const updated = await client.query(
+        `UPDATE knowledge_items
+         SET source_snapshot = COALESCE($1, source_snapshot),
+             source_snapshot_hash = COALESCE($2, source_snapshot_hash),
+             source_snapshot_fetched_at = CASE WHEN $1 IS NULL THEN source_snapshot_fetched_at ELSE now() END,
+             source_snapshot_version = $3,
+             last_link_check_at = now(),
+             link_status = $4
+         WHERE id = $5 AND owner_id = $6
+         RETURNING id, source_snapshot_version AS "sourceSnapshotVersion",
+                   source_snapshot_hash AS "sourceSnapshotHash",
+                   source_snapshot_fetched_at AS "sourceSnapshotFetchedAt",
+                   link_status AS "linkStatus"`,
+        [input.content ?? null, snapshotHash ?? null, version, changed ? 'changed' : input.linkStatus, itemId, user.id]
+      );
+      await createSyncEvent(client, user.id, 'item', itemId, 'snapshot_update', updated.rows[0]);
+      await client.query('COMMIT');
+      return reply.status(hasNewSnapshot ? 201 : 200).send({
+        snapshot: updated.rows[0],
+        changed,
+        previousVersion: item.sourceSnapshotVersion ?? 0,
+        currentVersion: version
+      });
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  });
+
+  app.post('/api/v1/items/:itemId/media/process', async (request, reply) => {
+    const user = await requireUser(request);
+    const { itemId } = request.params as { itemId: string };
+    const item = await requireItem(user.id, itemId);
+    const input = z.object({
+      kind: z.enum(['ocr', 'pdf', 'transcription']),
+      attachmentId: z.string().uuid().optional(),
+      text: z.string().max(2_000_000).default(''),
+      pages: z.array(z.string().max(500_000)).max(5000).optional(),
+      provider: z.string().trim().max(120).default('manual'),
+      idempotencyKey: z.string().trim().min(8).max(200).optional()
+    }).parse(request.body);
+    const headerKey = request.headers['idempotency-key'];
+    const idempotencyKey = input.idempotencyKey ?? (Array.isArray(headerKey) ? headerKey[0] : headerKey);
+    if (idempotencyKey) {
+      const existing = await pool.query<{ response: unknown }>(
+        `SELECT response FROM idempotency_keys WHERE owner_id = $1 AND key = $2 AND expires_at > now()`,
+        [user.id, idempotencyKey]
+      );
+      if (existing.rows[0]) return reply.status(200).send(existing.rows[0].response);
+    }
+    if (!input.text.trim() && !input.pages?.some((page) => page.trim())) {
+      throw new AppError('media_text_required', 'Provide extracted text or PDF pages', 400);
+    }
+    if (input.attachmentId) {
+      const attachment = await pool.query(
+        `SELECT id FROM attachments WHERE id = $1 AND item_id = $2 AND owner_id = $3`,
+        [input.attachmentId, itemId, user.id]
+      );
+      if (!attachment.rows[0]) throw new AppError('attachment_not_found', 'Attachment was not found', 404);
+    }
+    const source = input.kind === 'ocr' ? 'ocr' : input.kind === 'pdf' ? 'pdf' : 'transcription';
+    const chunksText = input.text || (input.pages ?? []).join('\n\n');
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const jobResult = await client.query(
+        `INSERT INTO processing_jobs
+           (owner_id, item_id, job_type, status, attempts, started_at, finished_at)
+         VALUES ($1, $2, $3, 'completed', 1, now(), now())
+         RETURNING id, job_type AS "jobType", status, attempts, finished_at AS "finishedAt"`,
+        [user.id, itemId, `media:${input.kind}`]
+      );
+      const chunks = await insertMediaChunks(client, user.id, itemId, chunksText, input.pages, source, input.attachmentId);
+      const transcriptBody = input.kind === 'transcription' ? chunks.join('\n\n') : item.body;
+      const updated = await client.query(
+        `UPDATE knowledge_items
+         SET body = $1,
+             capture_status = 'processed',
+             index_status = 'indexed',
+             index_error = NULL,
+             source_metadata = source_metadata || $2::jsonb,
+             capture_method = CASE WHEN $3 = 'transcription' THEN 'voice' ELSE capture_method END
+         WHERE id = $4 AND owner_id = $5
+         RETURNING id, title, body, capture_status AS "captureStatus",
+                   index_status AS "indexStatus", source_metadata AS "sourceMetadata",
+                   capture_method AS "captureMethod"`,
+        [
+          transcriptBody,
+          JSON.stringify({
+            [input.kind]: {
+              provider: input.provider,
+              processedAt: new Date().toISOString(),
+              attachmentId: input.attachmentId ?? null,
+              pageCount: chunks.length
+            }
+          }),
+          input.kind,
+          itemId,
+          user.id
+        ]
+      );
+      if (input.kind === 'transcription' && transcriptBody !== item.body) {
+        const revision = await client.query<{ revisionNumber: number }>(
+          `SELECT COALESCE(MAX(revision_number), 0) + 1 AS "revisionNumber"
+           FROM item_revisions WHERE item_id = $1 AND owner_id = $2`,
+          [itemId, user.id]
+        );
+        await client.query(
+          `INSERT INTO item_revisions (item_id, owner_id, title, body, revision_number)
+           VALUES ($1, $2, $3, $4, $5)`,
+          [itemId, user.id, item.title, transcriptBody, revision.rows[0].revisionNumber]
+        );
+      }
+      await createSyncEvent(client, user.id, 'item', itemId, 'media_processed', {
+        kind: input.kind,
+        attachmentId: input.attachmentId ?? null,
+        chunkCount: chunks.length,
+        processingJobId: jobResult.rows[0].id
+      });
+      const response = {
+        item: updated.rows[0],
+        chunks: chunks.map((content, index) => ({ index, content, page: index + 1 })),
+        job: jobResult.rows[0]
+      };
+      if (idempotencyKey) {
+        await client.query(
+          `INSERT INTO idempotency_keys (owner_id, key, response)
+           VALUES ($1, $2, $3::jsonb)
+           ON CONFLICT (owner_id, key) DO NOTHING`,
+          [user.id, idempotencyKey, JSON.stringify(response)]
+        );
+      }
+      await client.query('COMMIT');
+      return reply.status(200).send(response);
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  });
+
+  app.get('/api/v1/processing-jobs', async (request) => {
+    const user = await requireUser(request);
+    const input = z.object({
+      itemId: z.string().uuid().optional(),
+      limit: z.coerce.number().int().min(1).max(100).default(50)
+    }).parse(request.query);
+    const result = await pool.query(
+      `SELECT id, item_id AS "itemId", job_type AS "jobType", status, attempts,
+              last_error AS "lastError", scheduled_at AS "scheduledAt",
+              started_at AS "startedAt", finished_at AS "finishedAt",
+              created_at AS "createdAt"
+       FROM processing_jobs
+       WHERE owner_id = $1 AND ($2::uuid IS NULL OR item_id = $2::uuid)
+       ORDER BY created_at DESC LIMIT $3`,
+      [user.id, input.itemId ?? null, input.limit]
+    );
+    return { jobs: result.rows };
   });
 
   app.get('/api/v1/tags', async (request) => {
@@ -981,12 +1641,14 @@ export async function registerRoutes(app: FastifyInstance) {
     if (!file) throw new AppError('file_required', 'Choose a file to attach', 400);
     const data = await file.toBuffer();
     if (data.byteLength > 25 * 1024 * 1024) throw new AppError('file_too_large', 'Files must be 25 MB or smaller', 413);
+    const fileName = safeAttachmentFilename(file.filename);
+    const contentType = safeAttachmentContentType(file.mimetype, fileName, data);
     const result = await pool.query(
       `INSERT INTO attachments (item_id, owner_id, storage_key, file_name, content_type, byte_size, data)
        VALUES ($1, $2, $3, $4, $5, $6, $7)
        RETURNING id, file_name AS "fileName", content_type AS "contentType", byte_size AS "byteSize",
                  created_at AS "createdAt"`,
-      [itemId, user.id, `db:${randomUUID()}`, file.filename.slice(0, 255), file.mimetype, data.byteLength, data]
+      [itemId, user.id, `db:${randomUUID()}`, fileName, contentType, data.byteLength, data]
     );
     await pool.query(`UPDATE knowledge_items SET index_status = 'pending' WHERE id = $1 AND owner_id = $2`, [itemId, user.id]);
     return reply.status(201).send({ attachment: result.rows[0] });
@@ -1002,9 +1664,13 @@ export async function registerRoutes(app: FastifyInstance) {
     );
     const attachment = result.rows[0];
     if (!attachment?.data) throw new AppError('attachment_not_found', 'Attachment was not found', 404);
+    const fileName = safeAttachmentFilename(attachment.fileName);
+    const activeContent = isActiveContentType(attachment.contentType, fileName);
+    const encodedFileName = encodeURIComponent(fileName).replace(/['()*]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`);
     return reply
-      .header('content-type', attachment.contentType)
-      .header('content-disposition', `inline; filename="${attachment.fileName.replace(/["\\]/g, '')}"`)
+      .header('content-type', activeContent ? 'application/octet-stream' : attachment.contentType)
+      .header('x-content-type-options', 'nosniff')
+      .header('content-disposition', `attachment; filename="${fileName}"; filename*=UTF-8''${encodedFileName}`)
       .send(attachment.data);
   });
 
@@ -1909,6 +2575,14 @@ export async function registerRoutes(app: FastifyInstance) {
        FROM provider_settings WHERE owner_id = $1 AND provider = $2`,
       [user.id, providerName]
     );
+    if (input.baseUrl) {
+      await assertProviderUrlSafe(
+        input.baseUrl,
+        providerName === 'custom' ? 'openai-compatible' : providerName,
+        { allowedPrivateHosts: providerName === 'ollama' ? allowedOllamaHosts() : [] }
+      );
+    }
+    const encryptedApiKey = input.apiKey ? encryptProviderKey(input.apiKey) : '';
     const result = await pool.query(
       `INSERT INTO provider_settings
         (owner_id, provider, base_url, model, embedding_model, embedding_version,
@@ -1936,7 +2610,7 @@ export async function registerRoutes(app: FastifyInstance) {
         input.embeddingModel ?? 'local-hash', input.embeddingVersion ?? '1',
         input.embeddingDimensions ?? EMBEDDING_DIMENSIONS, input.rerankerModel ?? null,
         input.ocrModel ?? null, input.transcribeModel ?? null,
-        input.apiKey ? encryptSecret(input.apiKey) : '', input.isDefault
+        encryptedApiKey, input.isDefault
       ]
     );
     if (input.isDefault) {
@@ -2323,12 +2997,16 @@ export async function registerRoutes(app: FastifyInstance) {
             const created = await client.query(
               `INSERT INTO knowledge_items
                 (owner_id, title, body, type, content_format, source_url, normalized_url, source_domain,
+                 source_title, source_author, source_published_at, source_metadata, capture_method,
                  content_hash, embedding, embedding_model, embedding_version, embedding_dimensions,
                  privacy_class, capture_status, index_status)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::vector, $11, $12, $13, $14, 'captured', 'indexed')
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13,
+                       $14, $15::vector, $16, $17, $18, $19, 'captured', 'indexed')
                RETURNING id`,
               [user.id, itemInput.title, itemInput.body, itemInput.type, itemInput.contentFormat,
                source.sourceUrl, source.normalizedUrl, source.sourceDomain,
+               itemInput.sourceTitle ?? null, itemInput.sourceAuthor ?? null, itemInput.sourcePublishedAt ?? null,
+               JSON.stringify(itemInput.sourceMetadata), itemInput.captureMethod,
                contentHash(itemInput.title, itemInput.body, itemInput.sourceUrl), embedding.vector,
                embedding.model, embedding.version, embedding.dimensions, privacyClass]
             );

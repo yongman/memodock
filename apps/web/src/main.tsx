@@ -1,5 +1,6 @@
 import { FormEvent, useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { ReaderPage, ReaderTools, SiteTemplatesPage, VoiceCapture } from './features.js';
 import './styles.css';
 
 type User = { id: string; email: string; displayName: string };
@@ -20,6 +21,13 @@ type Item = {
   indexError?: string | null;
   aiSummary?: string | null;
   topics?: string[];
+  sourceTitle?: string | null;
+  sourceAuthor?: string | null;
+  sourceSnapshotVersion?: number;
+  readerStatus?: 'unread' | 'reading' | 'read' | 'snoozed';
+  readProgress?: number;
+  readerSettings?: { fontSize?: number; dark?: boolean; lineHeight?: number };
+  linkStatus?: string;
   createdAt: string;
   updatedAt: string;
   snippet?: string;
@@ -48,6 +56,7 @@ type ItemDetails = {
   item: Item;
   revisions: Revision[];
   attachments: Array<{ id: string; fileName: string; contentType: string; byteSize: number }>;
+  highlights: Array<{ id: string; quote: string; locator?: Record<string, unknown> }>;
   actionItems?: Array<{ id: string; text: string; status: string }>;
   entities?: Array<{ id: string; name: string; entityType: string }>;
 };
@@ -66,18 +75,23 @@ type OrganizationSuggestion = {
   };
 };
 type SmartView = { id: string; name: string; description: string; query: Record<string, string>; itemCount?: number };
-type View = 'inbox' | 'all' | 'favorites' | 'archived' | 'collections' | 'tags' | 'smartViews' | 'discover' | 'review' | 'evaluations' | 'search' | 'ai' | 'settings';
+type View = 'inbox' | 'all' | 'favorites' | 'archived' | 'reader' | 'collections' | 'tags' | 'smartViews' | 'discover' | 'review' | 'evaluations' | 'templates' | 'search' | 'ai' | 'settings';
 
 const apiBase = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:4000';
 const queueKey = 'memodock-offline-queue';
 const recentKey = 'memodock-recent-cache';
+let csrfToken = '';
 
 async function request(path: string, options: RequestInit = {}) {
   const isForm = options.body instanceof FormData;
   const headers = new Headers(options.headers);
   if (!isForm && !headers.has('content-type')) headers.set('content-type', 'application/json');
+  if (options.method && !['GET', 'HEAD', 'OPTIONS'].includes(options.method.toUpperCase()) && csrfToken) {
+    headers.set('x-csrf-token', csrfToken);
+  }
   const response = await fetch(`${apiBase}${path}`, { ...options, credentials: 'include', headers });
   const data = response.status === 204 ? null : await response.json();
+  if (data?.csrfToken) csrfToken = data.csrfToken;
   if (!response.ok) throw new Error(data?.error?.message ?? '请求失败');
   return data;
 }
@@ -187,6 +201,7 @@ function Sidebar({ active, onNavigate, user, onLogout, offline }: {
     <p className="sidebar-label">知识库</p>
     <nav>
       {primary.map(([view, label, icon]) => <button key={view} className={active === view ? 'nav-item active' : 'nav-item'} onClick={() => onNavigate(view)}><span>{icon}</span>{label}</button>)}
+      <button className={active === 'reader' ? 'nav-item active' : 'nav-item'} onClick={() => onNavigate('reader')}><span>▹</span>阅读队列</button>
       <button className={active === 'collections' ? 'nav-item active' : 'nav-item'} onClick={() => onNavigate('collections')}><span>▤</span>集合</button>
       <button className={active === 'tags' ? 'nav-item active' : 'nav-item'} onClick={() => onNavigate('tags')}><span>#</span>标签</button>
     </nav>
@@ -198,6 +213,7 @@ function Sidebar({ active, onNavigate, user, onLogout, offline }: {
       <button className={active === 'evaluations' ? 'nav-item active' : 'nav-item'} onClick={() => onNavigate('evaluations')}><span>◫</span>AI 评测</button>
       <button className={active === 'search' ? 'nav-item active' : 'nav-item'} onClick={() => onNavigate('search')}><span>⌕</span>全局搜索</button>
       <button className={active === 'ai' ? 'nav-item active' : 'nav-item'} onClick={() => onNavigate('ai')}><span>✧</span>AI 问答</button>
+      <button className={active === 'templates' ? 'nav-item active' : 'nav-item'} onClick={() => onNavigate('templates')}><span>⌘</span>站点模板</button>
       <button className={active === 'settings' ? 'nav-item active' : 'nav-item'} onClick={() => onNavigate('settings')}><span>⚙</span>设置</button>
     </nav>
     <div className="sidebar-footer">
@@ -269,6 +285,7 @@ function Composer({ onSaved, onStatus }: { onSaved: () => void; onStatus: (messa
         <input value={sourceUrl} onChange={(event) => setSourceUrl(event.target.value)} placeholder="来源 URL（可选）" type="url" />
         <label className="file-button">附件<input type="file" onChange={(event) => setFile(event.target.files?.[0] ?? null)} /></label>
       </div>
+      <VoiceCapture request={request} onSaved={onSaved} onStatus={onStatus} />
       {file && <div className="file-chip">{file.name}<button type="button" onClick={() => setFile(null)}>×</button></div>}
       <div className="capture-actions"><span>原始内容会先落地，索引状态随后更新</span><button type="submit" disabled={saving}>{saving ? '保存中…' : '保存笔记 ↗'}</button></div>
     </form>
@@ -410,6 +427,7 @@ function ItemDetail({ itemId, onClose, onOpen, onChanged, onStatus }: { itemId: 
     </div>
     <button className="primary-button wide" disabled={saving} onClick={save}>{saving ? '保存中…' : '保存新版本'}</button>
     {item.sourceUrl && <a className="source-link" href={item.sourceUrl} target="_blank" rel="noreferrer">打开来源 ↗</a>}
+    <ReaderTools item={item} highlights={details.highlights} request={request} onStatus={onStatus} />
     <section className="history-section organization-suggestion-section">
       <div className="section-heading compact-heading"><div><div className="section-label">AI 整理</div><small className="muted">摘要、标签、主题、实体和行动项都需要确认后才会写入。</small></div><button className="secondary-button" onClick={previewOrganization}>生成建议</button></div>
       {suggestions.slice(0, 3).map((suggestion) => <div className="suggestion-card" key={suggestion.id}>
@@ -853,7 +871,7 @@ function App({ user, onLogout, onAccountDeleted }: { user: User; onLogout: () =>
   const [offline, setOffline] = useState(!navigator.onLine);
 
   const loadItems = async () => {
-    if (['collections', 'tags', 'smartViews', 'discover', 'review', 'evaluations', 'search', 'ai', 'settings'].includes(active)) return;
+    if (['collections', 'tags', 'reader', 'templates', 'smartViews', 'discover', 'review', 'evaluations', 'search', 'ai', 'settings'].includes(active)) return;
     try {
       const data = await request(`/api/v1/items?view=${active}`);
       setItems(data.items);
@@ -880,6 +898,8 @@ function App({ user, onLogout, onAccountDeleted }: { user: User; onLogout: () =>
   const page = useMemo(() => {
     if (active === 'search') return <SearchPage onOpen={setSelectedId} onStatus={setStatus} />;
     if (active === 'collections' || active === 'tags') return <OrganizationPage kind={active} onStatus={setStatus} />;
+    if (active === 'reader') return <ReaderPage request={request} onOpen={setSelectedId} onStatus={setStatus} />;
+    if (active === 'templates') return <SiteTemplatesPage request={request} onStatus={setStatus} />;
     if (active === 'smartViews') return <SmartViewsPage onOpen={setSelectedId} onStatus={setStatus} />;
     if (active === 'discover') return <DiscoveryPage onOpen={setSelectedId} onStatus={setStatus} />;
     if (active === 'review') return <ReviewPage onOpen={setSelectedId} onStatus={setStatus} />;

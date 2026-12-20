@@ -6,6 +6,7 @@ test('no-AI deployment defaults require no external credentials', () => {
   const env = envSchema.parse({});
   assert.equal(env.AI_PROVIDER, 'none');
   assert.equal(env.AI_API_KEY, '');
+  assert.equal(env.PROVIDER_ENCRYPTION_KEY, '');
 });
 
 test('invalid provider configuration fails at startup with field errors', () => {
@@ -13,7 +14,8 @@ test('invalid provider configuration fails at startup with field errors', () => 
     { AI_PROVIDER: 'unknown' },
     { AI_PROVIDER: 'ollama' },
     { AI_PROVIDER: 'anthropic', AI_MODEL: 'test' },
-    { AI_PROVIDER: 'openai-compatible', AI_MODEL: 'test', AI_BASE_URL: 'not-a-url' }
+    { AI_PROVIDER: 'openai-compatible', AI_MODEL: 'test', AI_BASE_URL: 'not-a-url' },
+    { PROVIDER_ENCRYPTION_KEY: 'too-short' }
   ]) assert.equal(envSchema.safeParse(input).success, false);
 });
 

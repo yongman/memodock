@@ -14,13 +14,15 @@ x-api: &api
     PUBLIC_APP_ORIGIN: ${PUBLIC_APP_ORIGIN:-http://localhost:3000}
     DATABASE_URL: postgres://memodock:${POSTGRES_PASSWORD:?Run node scripts/init-env.mjs first}@postgres:5432/memodock
     SESSION_COOKIE_NAME: ${SESSION_COOKIE_NAME:-memodock_session}
+    CSRF_COOKIE_NAME: ${CSRF_COOKIE_NAME:-memodock_csrf}
     SESSION_TTL_DAYS: ${SESSION_TTL_DAYS:-30}
-    PROVIDER_ENCRYPTION_KEY: ${PROVIDER_ENCRYPTION_KEY:-development-provider-secret-change-me}
     API_TOKEN_SECRET: ${API_TOKEN_SECRET:-development-api-token-secret-change-me}
     AI_PROVIDER: ${AI_PROVIDER:-none}
     AI_BASE_URL: ${AI_BASE_URL:-}
     AI_MODEL: ${AI_MODEL:-}
     AI_API_KEY: ${AI_API_KEY:-}
+    PROVIDER_ENCRYPTION_KEY: ${PROVIDER_ENCRYPTION_KEY:-}
+    OLLAMA_ALLOWED_HOSTS: ${OLLAMA_ALLOWED_HOSTS:-}
   networks: [backend]
 
 services:

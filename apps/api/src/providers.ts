@@ -2,8 +2,13 @@ import { createHash } from 'node:crypto';
 import { config } from './config.js';
 import { pool } from './db.js';
 import { AppError } from './errors.js';
-import { decryptSecret } from './secrets.js';
 import { createLocalEmbedding, EMBEDDING_DIMENSIONS } from './embedding.js';
+import {
+  allowedOllamaHosts,
+  assertProviderUrlSafe,
+  decryptProviderKey,
+  encryptProviderKey
+} from './security.js';
 
 export type ProviderName = 'openai-compatible' | 'anthropic' | 'ollama' | 'custom' | 'none';
 export type ProviderCapability = 'chat' | 'embedding' | 'reranker' | 'ocr' | 'transcribe';
@@ -50,8 +55,19 @@ function localEmbedding(input: string): EmbeddingResult {
   };
 }
 
-function providerEndpoint(setting: ProviderConfig, path: string) {
-  const baseUrl = (setting.baseUrl ?? 'http://localhost:11434').replace(/\/$/, '');
+function providerBaseUrl(setting: ProviderConfig) {
+  if (setting.baseUrl) return setting.baseUrl.replace(/\/$/, '');
+  if (setting.provider === 'anthropic') return 'https://api.anthropic.com';
+  if (setting.provider === 'openai-compatible') return 'https://api.openai.com';
+  return 'http://localhost:11434';
+}
+
+async function providerEndpoint(setting: ProviderConfig, path: string) {
+  const provider = setting.provider === 'custom' ? 'openai-compatible' : setting.provider;
+  const baseUrl = providerBaseUrl(setting);
+  await assertProviderUrlSafe(baseUrl, provider, {
+    allowedPrivateHosts: setting.provider === 'ollama' ? allowedOllamaHosts() : []
+  });
   return `${baseUrl}${path}`;
 }
 
@@ -77,7 +93,7 @@ class OpenAiCompatibleProvider implements UnifiedProvider {
   async chat(messages: ChatMessage[], model: string) {
     const headers: Record<string, string> = { 'content-type': 'application/json' };
     if (this.setting.apiKey) headers.authorization = `Bearer ${this.setting.apiKey}`;
-    const response = await fetch(providerEndpoint(this.setting, '/v1/chat/completions'), {
+    const response = await fetch(await providerEndpoint(this.setting, '/v1/chat/completions'), {
       method: 'POST',
       headers,
       body: JSON.stringify({ model, messages, temperature: 0.1, max_tokens: 1_200 }),
@@ -91,7 +107,7 @@ class OpenAiCompatibleProvider implements UnifiedProvider {
   async embed(input: string, model: string, version: string) {
     const headers: Record<string, string> = { 'content-type': 'application/json' };
     if (this.setting.apiKey) headers.authorization = `Bearer ${this.setting.apiKey}`;
-    const response = await fetch(providerEndpoint(this.setting, '/v1/embeddings'), {
+    const response = await fetch(await providerEndpoint(this.setting, '/v1/embeddings'), {
       method: 'POST',
       headers,
       body: JSON.stringify({ model, input }),
@@ -141,7 +157,7 @@ class AnthropicProvider implements UnifiedProvider {
   async chat(messages: ChatMessage[], model: string) {
     const system = messages.find((message) => message.role === 'system')?.content;
     const conversation = messages.filter((message) => message.role !== 'system');
-    const response = await fetch(providerEndpoint(this.setting, '/v1/messages'), {
+    const response = await fetch(await providerEndpoint(this.setting, '/v1/messages'), {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -181,6 +197,7 @@ class AnthropicProvider implements UnifiedProvider {
 
 export async function getProviderConfig(ownerId: string): Promise<ProviderConfig> {
   const result = await pool.query<{
+    id: string;
     provider: ProviderName;
     baseUrl: string | null;
     model: string | null;
@@ -192,7 +209,7 @@ export async function getProviderConfig(ownerId: string): Promise<ProviderConfig
     ocrModel: string | null;
     transcribeModel: string | null;
   }>(
-    `SELECT provider, base_url AS "baseUrl", model, encrypted_api_key AS "encryptedApiKey",
+    `SELECT id, provider, base_url AS "baseUrl", model, encrypted_api_key AS "encryptedApiKey",
             embedding_model AS "embeddingModel", embedding_version AS "embeddingVersion",
             embedding_dimensions AS "embeddingDimensions", reranker_model AS "rerankerModel",
             ocr_model AS "ocrModel", transcribe_model AS "transcribeModel"
@@ -201,10 +218,22 @@ export async function getProviderConfig(ownerId: string): Promise<ProviderConfig
     [ownerId]
   );
   const row = result.rows[0];
+  let apiKey: string | null = row?.encryptedApiKey ?? (config.AI_API_KEY || null);
+  if (row?.encryptedApiKey) {
+    if (row.encryptedApiKey.startsWith('v1:')) {
+      apiKey = decryptProviderKey(row.encryptedApiKey);
+    } else {
+      const migrated = encryptProviderKey(row.encryptedApiKey);
+      await pool.query(
+        'UPDATE provider_settings SET encrypted_api_key = $1 WHERE id = $2 AND encrypted_api_key = $3',
+        [migrated, row.id, row.encryptedApiKey]
+      );
+    }
+  }
   return {
     provider: row?.provider ?? config.AI_PROVIDER,
     baseUrl: row?.baseUrl ?? (config.AI_BASE_URL || null),
-    apiKey: row ? decryptSecret(row.encryptedApiKey) : (config.AI_API_KEY || null),
+    apiKey,
     chatModel: row?.model ?? (config.AI_MODEL || null),
     embeddingModel: row?.embeddingModel ?? 'local-hash',
     embeddingVersion: row?.embeddingVersion ?? '1',

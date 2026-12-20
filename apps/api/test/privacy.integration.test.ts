@@ -9,7 +9,9 @@ const enabled = process.env.MEMODOCK_INTEGRATION_TESTS === '1';
 function sessionCookie(response: { headers: Record<string, string | string[] | undefined> }) {
   const cookie = response.headers['set-cookie'];
   assert.ok(cookie);
-  return (Array.isArray(cookie) ? cookie[0] : cookie).split(';')[0];
+  return Array.isArray(cookie)
+    ? cookie.map((value) => value.split(';')[0]).join('; ')
+    : cookie.split(';')[0];
 }
 
 async function register(app: Awaited<ReturnType<typeof buildApp>>, displayName: string) {
@@ -20,7 +22,7 @@ async function register(app: Awaited<ReturnType<typeof buildApp>>, displayName: 
     payload: { email, password: 'StrongPassword123', displayName }
   });
   assert.equal(response.statusCode, 201);
-  return { email, cookie: sessionCookie(response) };
+  return { email, cookie: sessionCookie(response), csrfToken: response.json().csrfToken as string };
 }
 
 test('privacy, API token scopes and sharing boundaries are enforceable', { skip: !enabled }, async () => {
@@ -32,9 +34,8 @@ test('privacy, API token scopes and sharing boundaries are enforceable', { skip:
     const provider = await app.inject({
       method: 'PUT',
       url: '/api/v1/settings/providers/openai-compatible',
-      headers: { cookie: owner.cookie },
+      headers: { cookie: owner.cookie, 'x-csrf-token': owner.csrfToken },
       payload: {
-        baseUrl: 'https://provider.example.test',
         model: 'chat-model',
         embeddingModel: 'embedding-model',
         embeddingVersion: '2026-01',
@@ -49,7 +50,7 @@ test('privacy, API token scopes and sharing boundaries are enforceable', { skip:
     const providerList = await app.inject({
       method: 'GET',
       url: '/api/v1/settings/providers',
-      headers: { cookie: owner.cookie }
+      headers: { cookie: owner.cookie, 'x-csrf-token': owner.csrfToken }
     });
     assert.equal(providerList.statusCode, 200);
     assert.doesNotMatch(providerList.body, /provider-secret-that-must-not-leak/);
@@ -57,7 +58,7 @@ test('privacy, API token scopes and sharing boundaries are enforceable', { skip:
     const policy = await app.inject({
       method: 'PUT',
       url: '/api/v1/settings/privacy',
-      headers: { cookie: owner.cookie },
+      headers: { cookie: owner.cookie, 'x-csrf-token': owner.csrfToken },
       payload: {
         cloudAllowed: false,
         localFirst: false,
@@ -70,7 +71,7 @@ test('privacy, API token scopes and sharing boundaries are enforceable', { skip:
     const item = await app.inject({
       method: 'POST',
       url: '/api/v1/items',
-      headers: { cookie: owner.cookie },
+      headers: { cookie: owner.cookie, 'x-csrf-token': owner.csrfToken },
       payload: { title: 'Sensitive note', body: 'Private evidence', privacyClass: 'local_only' }
     });
     assert.equal(item.statusCode, 201);
@@ -79,7 +80,7 @@ test('privacy, API token scopes and sharing boundaries are enforceable', { skip:
     const answer = await app.inject({
       method: 'POST',
       url: '/api/v1/ai/ask',
-      headers: { cookie: owner.cookie },
+      headers: { cookie: owner.cookie, 'x-csrf-token': owner.csrfToken },
       payload: { question: 'What is in the note?', view: 'all' }
     });
     assert.equal(answer.statusCode, 200);
@@ -90,7 +91,7 @@ test('privacy, API token scopes and sharing boundaries are enforceable', { skip:
     const tokenResponse = await app.inject({
       method: 'POST',
       url: '/api/v1/settings/api-tokens',
-      headers: { cookie: owner.cookie },
+      headers: { cookie: owner.cookie, 'x-csrf-token': owner.csrfToken },
       payload: { name: 'Read-only integration', scopes: ['items:read'] }
     });
     assert.equal(tokenResponse.statusCode, 201);
@@ -123,7 +124,7 @@ test('privacy, API token scopes and sharing boundaries are enforceable', { skip:
     const share = await app.inject({
       method: 'POST',
       url: `/api/v1/items/${itemId}/share`,
-      headers: { cookie: owner.cookie },
+      headers: { cookie: owner.cookie, 'x-csrf-token': owner.csrfToken },
       payload: {}
     });
     assert.equal(share.statusCode, 201);
@@ -140,7 +141,7 @@ test('privacy, API token scopes and sharing boundaries are enforceable', { skip:
     const revoked = await app.inject({
       method: 'DELETE',
       url: `/api/v1/items/${itemId}/share`,
-      headers: { cookie: owner.cookie }
+      headers: { cookie: owner.cookie, 'x-csrf-token': owner.csrfToken }
     });
     assert.equal(revoked.statusCode, 204);
     const revokedRead = await app.inject({ method: 'GET', url: `/api/v1/public/shares/${shareToken}` });
@@ -149,7 +150,7 @@ test('privacy, API token scopes and sharing boundaries are enforceable', { skip:
     const privateShare = await app.inject({
       method: 'POST',
       url: `/api/v1/items/${itemId}/shares`,
-      headers: { cookie: owner.cookie },
+      headers: { cookie: owner.cookie, 'x-csrf-token': owner.csrfToken },
       payload: { granteeEmail: recipient.email, permission: 'read' }
     });
     assert.equal(privateShare.statusCode, 201);
@@ -166,7 +167,7 @@ test('privacy, API token scopes and sharing boundaries are enforceable', { skip:
     const deleted = await app.inject({
       method: 'DELETE',
       url: '/api/v1/auth/account',
-      headers: { cookie: owner.cookie },
+      headers: { cookie: owner.cookie, 'x-csrf-token': owner.csrfToken },
       payload: { password: 'StrongPassword123', confirmEmail: owner.email }
     });
     assert.equal(deleted.statusCode, 204);
