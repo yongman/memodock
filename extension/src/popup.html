@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>保存到 MemoDock</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="popup">
+      <header class="header">
+        <div>
+          <p class="eyebrow">MEMODOCK</p>
+          <h1>保存到知识库</h1>
+        </div>
+        <button id="open-settings" class="icon-button" type="button" title="扩展设置">⚙</button>
+      </header>
+
+      <label class="field">
+        <span>集合</span>
+        <select id="collection">
+          <option value="">Inbox</option>
+        </select>
+      </label>
+
+      <label class="field">
+        <span>标签</span>
+        <input id="tags" type="text" placeholder="用逗号分隔，例如 reading, research" />
+      </label>
+
+      <label class="field">
+        <span>备注</span>
+        <textarea id="note" rows="3" placeholder="可选备注"></textarea>
+      </label>
+
+      <section class="capture-grid" aria-label="剪藏类型">
+        <button class="capture-button primary" data-mode="page" type="button">
+          <strong>整页正文</strong>
+          <small>正文、来源和快照</small>
+        </button>
+        <button class="capture-button" data-mode="selection" type="button">
+          <strong>当前选区</strong>
+          <small>选区和前后文</small>
+        </button>
+        <button class="capture-button" data-mode="url" type="button">
+          <strong>仅 URL</strong>
+          <small>标题和来源</small>
+        </button>
+        <button class="capture-button" data-mode="screenshot" type="button">
+          <strong>截图</strong>
+          <small>可见区域和正文</small>
+        </button>
+      </section>
+
+      <div id="status" class="status" role="status">准备就绪</div>
+      <div class="queue-row">
+        <span id="queue-count">同步队列 0</span>
+        <button id="retry" class="text-button" type="button">重试失败项</button>
+      </div>
+    </main>
+    <script src="popup.js"></script>
+  </body>
+</html>
