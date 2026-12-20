@@ -17,12 +17,21 @@ test('smart views, related content, organization approval, review and evaluation
     assert.equal(register.statusCode, 201);
     const cookie = register.headers['set-cookie'];
     assert.ok(cookie);
-    const sessionCookie = Array.isArray(cookie) ? cookie[0].split(';')[0] : cookie.split(';')[0];
+    const sessionCookie = Array.isArray(cookie)
+      ? cookie.map((value) => value.split(';')[0]).join('; ')
+      : cookie.split(';')[0];
+    const csrfToken = register.json().csrfToken;
+    assert.ok(csrfToken);
+    const writeHeaders = (extra: Record<string, string> = {}) => ({
+      ...extra,
+      cookie: sessionCookie,
+      'x-csrf-token': csrfToken
+    });
     const capture = async (title: string, body: string, idempotencyKey: string) => {
       const response = await app.inject({
         method: 'POST',
         url: '/api/v1/items',
-        headers: { cookie: sessionCookie, 'idempotency-key': idempotencyKey },
+        headers: writeHeaders({ 'idempotency-key': idempotencyKey }),
         payload: { title, body, contentFormat: 'markdown', sourceUrl: 'https://example.com/memodock' }
       });
       assert.equal(response.statusCode, 201);
@@ -34,7 +43,7 @@ test('smart views, related content, organization approval, review and evaluation
     const view = await app.inject({
       method: 'POST',
       url: '/api/v1/smart-views',
-      headers: { cookie: sessionCookie },
+      headers: writeHeaders(),
       payload: { name: 'MemoDock notes', query: { q: 'MemoDock', in: 'all', type: 'note' } }
     });
     assert.equal(view.statusCode, 201);
@@ -42,7 +51,7 @@ test('smart views, related content, organization approval, review and evaluation
     const viewItems = await app.inject({
       method: 'GET',
       url: `/api/v1/smart-views/${viewId}/items`,
-      headers: { cookie: sessionCookie }
+      headers: writeHeaders()
     });
     assert.equal(viewItems.statusCode, 200);
     assert.equal(viewItems.json().items.length, 2);
@@ -50,14 +59,14 @@ test('smart views, related content, organization approval, review and evaluation
     const related = await app.inject({
       method: 'GET',
       url: `/api/v1/items/${itemId}/related`,
-      headers: { cookie: sessionCookie }
+      headers: writeHeaders()
     });
     assert.equal(related.statusCode, 200);
     assert.equal(related.json().duplicates.some((item: { id: string }) => item.id === duplicateId), true);
     const relation = await app.inject({
       method: 'POST',
       url: `/api/v1/items/${itemId}/relations`,
-      headers: { cookie: sessionCookie },
+      headers: writeHeaders(),
       payload: { toItemId: duplicateId, relationType: 'reference' }
     });
     assert.equal(relation.statusCode, 200);
@@ -65,7 +74,7 @@ test('smart views, related content, organization approval, review and evaluation
     const preview = await app.inject({
       method: 'POST',
       url: '/api/v1/ai/organize/preview',
-      headers: { cookie: sessionCookie },
+      headers: writeHeaders(),
       payload: { itemId }
     });
     assert.equal(preview.statusCode, 200);
@@ -75,7 +84,7 @@ test('smart views, related content, organization approval, review and evaluation
     const committed = await app.inject({
       method: 'POST',
       url: '/api/v1/ai/organize/commit',
-      headers: { cookie: sessionCookie },
+      headers: writeHeaders(),
       payload: { suggestionId, fields: ['summary', 'tags', 'topics', 'entities', 'actionItems'] }
     });
     assert.equal(committed.statusCode, 200);
@@ -85,7 +94,7 @@ test('smart views, related content, organization approval, review and evaluation
     const itemDetails = await app.inject({
       method: 'GET',
       url: `/api/v1/items/${itemId}`,
-      headers: { cookie: sessionCookie }
+      headers: writeHeaders()
     });
     assert.equal(itemDetails.statusCode, 200);
     assert.equal(itemDetails.json().actionItems.length, 1);
@@ -94,7 +103,7 @@ test('smart views, related content, organization approval, review and evaluation
     const reverted = await app.inject({
       method: 'POST',
       url: '/api/v1/ai/organize/revert',
-      headers: { cookie: sessionCookie },
+      headers: writeHeaders(),
       payload: { suggestionId }
     });
     assert.equal(reverted.statusCode, 200);
@@ -102,21 +111,21 @@ test('smart views, related content, organization approval, review and evaluation
     const favorite = await app.inject({
       method: 'POST',
       url: `/api/v1/items/${itemId}/favorite`,
-      headers: { cookie: sessionCookie },
+      headers: writeHeaders(),
       payload: { value: true }
     });
     assert.equal(favorite.statusCode, 200);
     const highlight = await app.inject({
       method: 'POST',
       url: `/api/v1/items/${itemId}/highlights`,
-      headers: { cookie: sessionCookie },
+      headers: writeHeaders(),
       payload: { quote: 'MemoDock architecture decisions', locator: { position: 0 } }
     });
     assert.equal(highlight.statusCode, 201);
     const builtQueue = await app.inject({
       method: 'POST',
       url: '/api/v1/review/queue/build',
-      headers: { cookie: sessionCookie },
+      headers: writeHeaders(),
       payload: { queueType: 'review' }
     });
     assert.equal(builtQueue.statusCode, 200);
@@ -124,7 +133,7 @@ test('smart views, related content, organization approval, review and evaluation
     const queue = await app.inject({
       method: 'GET',
       url: '/api/v1/review/queue',
-      headers: { cookie: sessionCookie }
+      headers: writeHeaders()
     });
     assert.equal(queue.statusCode, 200);
     assert.equal(queue.json().queue.length, 1);
@@ -132,7 +141,7 @@ test('smart views, related content, organization approval, review and evaluation
     const set = await app.inject({
       method: 'POST',
       url: '/api/v1/evaluations/sets',
-      headers: { cookie: sessionCookie },
+      headers: writeHeaders(),
       payload: { name: 'Personal retrieval set' }
     });
     assert.equal(set.statusCode, 201);
@@ -140,7 +149,7 @@ test('smart views, related content, organization approval, review and evaluation
     const importedSet = await app.inject({
       method: 'POST',
       url: '/api/v1/evaluations/sets/import',
-      headers: { cookie: sessionCookie },
+      headers: writeHeaders(),
       payload: { name: 'Imported set', questions: [{ question: 'What is MemoDock?', expectedItemIds: [itemId] }] }
     });
     assert.equal(importedSet.statusCode, 201);
@@ -148,14 +157,14 @@ test('smart views, related content, organization approval, review and evaluation
     const question = await app.inject({
       method: 'POST',
       url: `/api/v1/evaluations/sets/${setId}/questions`,
-      headers: { cookie: sessionCookie },
+      headers: writeHeaders(),
       payload: { question: 'What is the MemoDock architecture?', expectedItemIds: [itemId] }
     });
     assert.equal(question.statusCode, 201);
     const run = await app.inject({
       method: 'POST',
       url: '/api/v1/evaluations/runs',
-      headers: { cookie: sessionCookie },
+      headers: writeHeaders(),
       payload: { setId }
     });
     assert.equal(run.statusCode, 200);
@@ -164,7 +173,7 @@ test('smart views, related content, organization approval, review and evaluation
     const feedback = await app.inject({
       method: 'POST',
       url: '/api/v1/feedback',
-      headers: { cookie: sessionCookie },
+      headers: writeHeaders(),
       payload: { itemId, eventType: 'helpful' }
     });
     assert.equal(feedback.statusCode, 201);
