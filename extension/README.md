@@ -1,0 +1,115 @@
+# MemoDock Chromium Web Clipper
+
+这是一个独立的 Chromium Manifest V3 扩展目录。扩展无需打包器即可加载到 Chrome 或 Edge，目录与 Web/API 代码分离，方便独立构建和 review。
+
+## 功能
+
+- 整页正文剪藏，保留标题、作者、发布时间、站点、原始 URL、规范化 URL、抓取时间、清洗后的正文和清洗后的 HTML 快照。
+- 当前选区剪藏，附带页面正文中的前后文。选区抽取失败时仍提交 URL、标题和选区文本。
+- 当前 URL/标题剪藏。
+- 可见区域截图剪藏。
+- Popup、右键菜单和快捷键入口。
+- 集合选择、标签、备注。未选择集合时发送 `collection_id: null`，服务端按 Inbox 处理。
+- 内容 SHA-256 hash 和本地重复检测。重复提交使用 `Idempotency-Key`，服务端也可以用同一键保证幂等。
+- IndexedDB 离线队列。网络恢复后由 alarm 自动重试，Popup 可手动重试失败项，Badge 显示待同步和失败数量。
+- 状态反馈包含已排队、保存并索引、完成索引、重复和失败原因。
+
+## 加载扩展
+
+1. 在仓库根目录运行 `npm run test:extension`。
+2. 打开 `chrome://extensions` 或 `edge://extensions`。
+3. 开启开发者模式。
+4. 点击“加载已解压的扩展程序”，选择 `extension/` 目录。
+5. 点击扩展设置，填写 API 根地址和可选的 Bearer Token。
+6. 回到任意网页，使用 Popup、右键菜单或快捷键完成剪藏。
+
+首次保存 API 地址时，Chrome/Edge 会请求该地址的访问权限。扩展使用可选 host permission，只申请配置的 API origin。
+
+默认 API 地址是 `http://localhost:4000`。扩展会请求以下路径：
+
+- `GET /healthz`
+- `GET /api/v1/collections`
+- `GET /api/v1/tags`
+- `POST /api/v1/items`
+
+## Capture API 契约
+
+扩展使用 JSON 请求体和 `Idempotency-Key` 请求头，并以 `credentials: include` 发送当前 MemoDock session cookie。基础 API 接受 `title`、`body`、`type`、`sourceUrl` 和 `idempotencyKey`。扩展同时附带完整的 `capture` 对象，供支持来源增强的 API 版本保存。
+
+```json
+{
+  "schema_version": "memodock.capture.v1",
+  "idempotency_key": "uuid",
+  "source_url": "https://example.com/article?utm_source=mail",
+  "canonical_url": "https://example.com/article",
+  "title": "Article title",
+  "author": "Author",
+  "published_at": "2026-12-20T01:00:00Z",
+  "site_name": "Example",
+  "captured_at": "2026-12-20T01:02:00Z",
+  "capture_method": "page",
+  "content_type": "text/html",
+  "content": "Cleaned article text",
+  "selection_text": "",
+  "selection_context": "",
+  "snapshot_html": "<html>...</html>",
+  "content_hash": "sha256",
+  "collection_id": null,
+  "tags": ["research"],
+  "note": "Read later",
+  "attachments": []
+}
+```
+
+当前基础 API 版本会把正文保存到 `knowledge_items.body`，把原始 URL 保存到 `knowledge_items.source_url`。`capture` 中的作者、发布时间、规范化 URL、快照、选区上下文、标签和截图需要后续 capture-aware API route 持久化。扩展会在客户端队列中完整保留这些字段，直到服务端接受成功。
+
+服务端可以返回 HTTP 200 或 202，并使用下面任意字段表示处理状态：
+
+```json
+{
+  "id": "knowledge-item-id",
+  "processing_status": "processing",
+  "message": "Capture accepted"
+}
+```
+
+扩展将 `indexed`、`completed` 视为完成，将 `processing` 视为已落地且等待索引。HTTP 409 或返回 `status: "duplicate"` 会显示为重复。`408`、`425`、`429` 和 `5xx` 会进入指数退避队列，其他错误会保留失败原因并等待手动重试。
+
+网页内容被当作不可信输入处理。注入的快照会移除脚本、样式、iframe、对象、canvas、事件属性和 `javascript:` 链接，API 服务端仍必须对 HTML 和 Markdown 做最终清洗。
+
+## 验收路径
+
+### URL、整页、选区和失败回退
+
+1. 加载扩展并配置可访问的 MemoDock API。
+2. 打开普通文章页，点击扩展图标后点击“整页正文”。成功响应后 Popup 显示索引状态。
+3. 在文章中选择一段文字，使用右键菜单“保存选区到 MemoDock”。请求中包含 `selection_text` 和 `selection_context`。
+4. 使用“仅 URL”按钮，验证 `content` 可以为空而 URL、标题和来源仍存在。
+5. 在 `chrome://extensions` 页面或登录限制页面触发剪藏。脚本注入失败时请求仍包含当前 tab 的 URL 和标题，选区右键值仍会保留。
+
+### 重复和离线同步
+
+1. 对相同页面连续提交两次，服务端收到相同 `content_hash`，第二次本地会显示重复并避免重复上传。
+2. 将 API 地址暂时改为不可达地址，提交内容。Popup 显示失败原因，扩展 Badge 显示失败队列数量。
+3. 恢复 API 后等待一分钟，或点击“重试失败项”。同一条记录使用原来的 `Idempotency-Key` 重试，成功后队列和 Badge 清零。
+
+### 截图、右键和快捷键
+
+- Popup 的“截图”会调用 `captureVisibleTab`，同时保存正文和 PNG data URL。
+- 右键菜单提供整页、选区和 URL。
+- `Alt+Shift+M` / `MacCtrl+Shift+M` 触发整页剪藏，其他快捷键可在浏览器扩展快捷键设置中绑定。
+
+## 测试
+
+```bash
+npm run test:extension
+```
+
+测试覆盖规范化 URL、中文/英文/代码混合正文清洗、标签解析、SHA-256 content hash、幂等 payload、API URL 和 Manifest 权限/入口。浏览器手工验收步骤见上文。
+
+## 已知限制
+
+- 账号登录和 Token 生命周期由 MemoDock API 负责。扩展只保存用户手动配置的 Bearer Token，不会把 API Key 写入网页上下文。
+- API 服务需要允许 `chrome-extension://<extension-id>` 的 CORS origin，并允许携带 session cookie。基础 API 当前默认只允许 Web origin，因此部署扩展时需要把扩展 origin 加入 CORS allowlist，或为扩展提供等价的认证入口。
+- 站点模板、复杂动态页面的正文识别和服务端索引由 API/后续处理任务负责。扩展提供通用 DOM 清洗和失败回退。
+- Screenshot 使用当前可见视口，长页面截图拼接需要后续版本支持。
