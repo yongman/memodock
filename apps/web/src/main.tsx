@@ -408,6 +408,7 @@ function ItemDetail({ itemId, onClose, onOpen, onChanged, onStatus }: { itemId: 
   const [format, setFormat] = useState('plain');
   const [privacyClass, setPrivacyClass] = useState<Item['privacyClass']>('standard');
   const [saving, setSaving] = useState(false);
+  const [editing, setEditing] = useState(false);
   const loadDetails = async () => {
     try {
       const [data, tagData, collectionData, relatedData, suggestionData] = await Promise.all([
@@ -432,7 +433,10 @@ function ItemDetail({ itemId, onClose, onOpen, onChanged, onStatus }: { itemId: 
       onStatus(error instanceof Error ? error.message : '读取失败');
     }
   };
-  useEffect(() => { void loadDetails(); }, [itemId]);
+  useEffect(() => {
+    setEditing(false);
+    void loadDetails();
+  }, [itemId]);
   useEffect(() => {
     const closeOnEscape = (event: globalThis.KeyboardEvent) => {
       if (event.key === 'Escape') onClose();
@@ -454,11 +458,21 @@ function ItemDetail({ itemId, onClose, onOpen, onChanged, onStatus }: { itemId: 
       onStatus('已保存新版本');
       await loadDetails();
       onChanged();
+      setEditing(false);
     } catch (error) {
       onStatus(error instanceof Error ? error.message : '保存失败');
     } finally {
       setSaving(false);
     }
+  };
+  const cancelEditing = () => {
+    setTitle(item.title);
+    setBody(item.body);
+    setFormat(item.contentFormat ?? 'plain');
+    setPrivacyClass(item.privacyClass ?? 'standard');
+    setSelectedTags((item.tags ?? []).map((tag) => tag.id));
+    setSelectedCollections((item.collections ?? []).map((collection) => collection.id));
+    setEditing(false);
   };
   const remove = async () => {
     if (!window.confirm('删除后内容不会再出现在搜索和 AI 引用中，确定删除吗？')) return;
@@ -516,17 +530,23 @@ function ItemDetail({ itemId, onClose, onOpen, onChanged, onStatus }: { itemId: 
   ];
   return <div className="detail-overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
     <aside className="detail-panel" role="dialog" aria-modal="true" aria-label="内容详情">
-    <div className="detail-header"><div><span className="eyebrow">CONTENT DETAIL</span><h2>{item.title || '未命名笔记'}</h2></div><button ref={closeButtonRef} className="close-button" onClick={onClose} aria-label="关闭详情"><Icon name="close" size={21} /></button></div>
-    <div className="detail-actions"><button className="secondary-button" onClick={() => request(`/api/v1/items/${itemId}/favorite`, { method: 'POST', body: JSON.stringify({ value: !item.isFavorite }) }).then(onChanged)}>{item.isFavorite ? '已收藏' : '收藏'}</button><button className="secondary-button" onClick={() => request(`/api/v1/items/${itemId}/archive`, { method: 'POST', body: JSON.stringify({ archived: item.status !== 'archived' }) }).then(onChanged)}>{item.status === 'archived' ? '移出归档' : '归档'}</button><button className="danger-button" onClick={remove}>删除</button></div>
-    <label>标题<input value={title} onChange={(event) => setTitle(event.target.value)} /></label>
-    <label>格式<select value={format} onChange={(event) => setFormat(event.target.value)}><option value="plain">纯文本</option><option value="markdown">Markdown</option><option value="code">代码</option></select></label>
-    <label>处理范围<select value={privacyClass} onChange={(event) => setPrivacyClass(event.target.value as Item['privacyClass'])}><option value="standard">可按策略处理</option><option value="sensitive">敏感内容</option><option value="local_only">仅本机处理</option></select></label>
-    <label>正文<textarea className="detail-editor" value={body} onChange={(event) => setBody(event.target.value)} /></label>
-    <div className="detail-organizers">
-      <div><div className="section-label">标签</div><div className="check-list">{allTags.length ? allTags.map((tag) => <label className="check-row" key={tag.id}><input type="checkbox" checked={selectedTags.includes(tag.id)} onChange={(event) => setSelectedTags((current) => event.target.checked ? [...current, tag.id] : current.filter((id) => id !== tag.id))} />#{tag.name}</label>) : <small className="muted">先在标签页面创建标签</small>}</div></div>
-      <div><div className="section-label">集合</div><div className="check-list">{allCollections.length ? allCollections.map((collection) => <label className="check-row" key={collection.id}><input type="checkbox" checked={selectedCollections.includes(collection.id)} onChange={(event) => setSelectedCollections((current) => event.target.checked ? [...current, collection.id] : current.filter((id) => id !== collection.id))} />{collection.name}</label>) : <small className="muted">先在集合页面创建集合</small>}</div></div>
-    </div>
-    <button className="primary-button wide" disabled={saving} onClick={save}>{saving ? '保存中…' : '保存新版本'}</button>
+    <div className="detail-header"><div><span className="eyebrow">CONTENT DETAIL</span><h2>{editing ? title || '未命名笔记' : item.title || '未命名笔记'}</h2></div><button ref={closeButtonRef} className="close-button" onClick={onClose} aria-label="返回内容列表" title="返回"><Icon name="close" size={21} /></button></div>
+    <div className="detail-actions"><button className="primary-button" onClick={() => setEditing(true)} disabled={editing}>编辑</button><button className="secondary-button" onClick={() => request(`/api/v1/items/${itemId}/favorite`, { method: 'POST', body: JSON.stringify({ value: !item.isFavorite }) }).then(onChanged)}>{item.isFavorite ? '已收藏' : '收藏'}</button><button className="secondary-button" onClick={() => request(`/api/v1/items/${itemId}/archive`, { method: 'POST', body: JSON.stringify({ archived: item.status !== 'archived' }) }).then(onChanged)}>{item.status === 'archived' ? '移出归档' : '归档'}</button><button className="danger-button" onClick={remove}>删除</button></div>
+    {editing ? <>
+      <div className="detail-editing-note">编辑模式</div>
+      <label>标题<input value={title} onChange={(event) => setTitle(event.target.value)} /></label>
+      <label>格式<select value={format} onChange={(event) => setFormat(event.target.value)}><option value="plain">纯文本</option><option value="markdown">Markdown</option><option value="code">代码</option></select></label>
+      <label>处理范围<select value={privacyClass} onChange={(event) => setPrivacyClass(event.target.value as Item['privacyClass'])}><option value="standard">可按策略处理</option><option value="sensitive">敏感内容</option><option value="local_only">仅本机处理</option></select></label>
+      <label>正文<textarea className="detail-editor" value={body} onChange={(event) => setBody(event.target.value)} /></label>
+      <div className="detail-organizers">
+        <div><div className="section-label">标签</div><div className="check-list">{allTags.length ? allTags.map((tag) => <label className="check-row" key={tag.id}><input type="checkbox" checked={selectedTags.includes(tag.id)} onChange={(event) => setSelectedTags((current) => event.target.checked ? [...current, tag.id] : current.filter((id) => id !== tag.id))} />#{tag.name}</label>) : <small className="muted">先在标签页面创建标签</small>}</div></div>
+        <div><div className="section-label">集合</div><div className="check-list">{allCollections.length ? allCollections.map((collection) => <label className="check-row" key={collection.id}><input type="checkbox" checked={selectedCollections.includes(collection.id)} onChange={(event) => setSelectedCollections((current) => event.target.checked ? [...current, collection.id] : current.filter((id) => id !== collection.id))} />{collection.name}</label>) : <small className="muted">先在集合页面创建集合</small>}</div></div>
+      </div>
+      <div className="detail-edit-actions"><button className="primary-button wide" disabled={saving} onClick={save}>{saving ? '保存中…' : '保存新版本'}</button><button className="secondary-button wide" disabled={saving} onClick={cancelEditing}>取消编辑</button></div>
+    </> : <section className="detail-readonly" aria-label="只读内容">
+      <div className="detail-readonly-meta"><span>{format === 'markdown' ? 'Markdown' : format === 'code' ? '代码' : '纯文本'}</span><span>{privacyClass === 'local_only' ? '仅本机处理' : privacyClass === 'sensitive' ? '敏感内容' : '可按策略处理'}</span></div>
+      <article className="detail-content">{item.body || '这条笔记还没有正文。点击“编辑”添加内容。'}</article>
+    </section>}
     {item.sourceUrl && <a className="source-link" href={item.sourceUrl} target="_blank" rel="noreferrer">打开来源 ↗</a>}
     <ReaderTools item={item} highlights={details.highlights} request={request} onStatus={onStatus} />
     <section className="history-section organization-suggestion-section">
@@ -548,7 +568,7 @@ function ItemDetail({ itemId, onClose, onOpen, onChanged, onStatus }: { itemId: 
       {showRelated && relatedGroups.map(([label, entries]) => entries.length ? <div className="related-group" key={label}><div className="section-label">{label}</div>{entries.map((entry) => <button className="related-row" key={`${label}-${entry.id}`} onClick={() => onOpen(entry.id)}><span>{entry.title || '未命名笔记'}</span><small>{entry.sourceUrl || entry.relationType || '回到原文'}</small></button>)}</div> : null)}
       {showRelated && !relatedGroups.some(([, entries]) => entries.length) && <p className="muted small-copy">暂时没有可展示的相关内容。</p>}
     </section>
-    <section className="history-section"><div className="section-label">版本历史 · {details.revisions.length}</div>{details.revisions.slice(0, 8).map((revision) => <div className="revision-row" key={revision.id}><span>v{revision.revisionNumber}</span><span>{new Date(revision.createdAt).toLocaleString('zh-CN')}</span><button className="link-button" onClick={() => { setTitle(revision.title); setBody(revision.body); }}>恢复到草稿</button></div>)}</section>
+    <section className="history-section"><div className="section-label">版本历史 · {details.revisions.length}</div>{details.revisions.slice(0, 8).map((revision) => <div className="revision-row" key={revision.id}><span>v{revision.revisionNumber}</span><span>{new Date(revision.createdAt).toLocaleString('zh-CN')}</span><button className="link-button" onClick={() => { setTitle(revision.title); setBody(revision.body); setEditing(true); }}>恢复到草稿</button></div>)}</section>
     {details.attachments.length > 0 && <section className="history-section"><div className="section-label">附件</div>{details.attachments.map((attachment) => <a className="attachment-row" key={attachment.id} href={`${apiBase}/api/v1/attachments/${attachment.id}/download`} target="_blank" rel="noreferrer">{attachment.fileName}<span>{Math.round(attachment.byteSize / 1024)} KB</span></a>)}</section>}
     </aside>
   </div>;
