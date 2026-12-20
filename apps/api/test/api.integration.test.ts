@@ -12,7 +12,7 @@ test('API capture, idempotency, hybrid search, citations and deletion cleanup', 
     const register = await app.inject({
       method: 'POST',
       url: '/api/v1/auth/register',
-      payload: { email, password: 'password123', displayName: 'Integration' }
+      payload: { email, password: 'password1234', displayName: 'Integration' }
     });
     assert.equal(register.statusCode, 201);
     const cookie = register.headers['set-cookie'];

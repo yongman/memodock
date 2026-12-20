@@ -20,6 +20,7 @@ public/               Static PWA assets and share-target service worker
 apps/api/test/        API unit and integration tests
 test/                 PWA and capture contract tests
 db/migrations/        PostgreSQL and pgvector schema migrations
+docs/                 Cross-platform support boundaries and integration notes
 scripts/migrate.mjs   Idempotent migration runner
 scripts/compose-smoke.mjs  Compose health and capture smoke test
 deploy/               Nginx configuration and deployment runbook
@@ -53,7 +54,12 @@ docker-compose.yml    PostgreSQL/pgvector, private MinIO, migrations, API and We
 - Evidence-grounded local AI answers with citations and write-back preview and commit routes
 - Tags, collections, favorites, archive, revisions, highlights and attachments
 - Sync pull and push endpoints with per-user data isolation
-- Provider settings for OpenAI-compatible, Anthropic, Ollama and no-AI mode
+- Provider settings for OpenAI-compatible, Anthropic, Ollama, custom endpoints and no-AI mode
+- Unified Provider contract for chat, embedding, reranker, OCR and transcription
+- Per-account privacy policy and item-level `standard`, `sensitive` and `local_only` processing controls
+- Server-encrypted provider credentials, scoped API Tokens and bearer-authenticated API access
+- Public sharing disabled by default, single-item read-only shares with revocation, and authenticated item shares
+- Account deletion with cascade cleanup for content, attachments, indexes, sessions, providers, tokens and shares
 - JSON, Markdown and ZIP export and import
 - Smart views and saved searches with keyword, type, source and date filters
 - Similar content, related content, duplicate detection and reverse-link panels
@@ -129,6 +135,7 @@ Add `-v` only when intentionally deleting both database and object-store volumes
 | `API_HOST` | `0.0.0.0` | API bind address |
 | `API_PORT` | `4000` | API port |
 | `WEB_ORIGIN` | `http://localhost:3000` | CORS origin for the Web app |
+| `PUBLIC_APP_ORIGIN` | `http://localhost:3000` | Origin used in generated public share links |
 | `DATABASE_URL` | `postgres://memodock:memodock@localhost:5432/memodock` | PostgreSQL connection string |
 | `SESSION_COOKIE_NAME` | `memodock_session` | HttpOnly session cookie name |
 | `CSRF_COOKIE_NAME` | `memodock_csrf` | CSRF double-submit cookie name |
@@ -141,6 +148,7 @@ Add `-v` only when intentionally deleting both database and object-store volumes
 | `AI_PROVIDER` | `none` | Server fallback mode |
 | `AI_BASE_URL`, `AI_MODEL`, `AI_API_KEY` | empty | Server-only model configuration |
 | `PROVIDER_ENCRYPTION_KEY` | empty | 64-hex AES-256-GCM key for account-level provider API keys |
+| `API_TOKEN_SECRET` | development fallback | Server-side pepper used to hash bearer API tokens |
 | `OLLAMA_ALLOWED_HOSTS` | empty | Exact Ollama hosts allowed to use private HTTP/LAN addresses |
 
 Provider credentials stay on the API side and account-level keys are encrypted with AES-256-GCM before database storage. Set `PROVIDER_ENCRYPTION_KEY` to a 32-byte key encoded as 64 hexadecimal characters before saving or using an account-level key. If it is missing, saving a key fails with a 503 and a stored account-level key fails closed instead of being sent to a provider. The server-wide `AI_API_KEY` remains an environment secret.
@@ -193,6 +201,14 @@ All routes use the `/api/v1` prefix.
 - `GET`, `POST` and `DELETE /api/v1/collections`
 - `POST /api/v1/items/:id/tags`
 - `POST /api/v1/items/:id/collections`
+- `GET` and `PUT /api/v1/settings/privacy`
+- `GET`, `POST` and `DELETE /api/v1/settings/api-tokens`
+- `GET`, `PUT` and `DELETE /api/v1/settings/providers`
+- `POST`, `GET` and `DELETE /api/v1/items/:id/share`
+- `POST`, `GET` and `DELETE /api/v1/items/:id/shares`
+- `GET /api/v1/public/shares/:token`
+- `GET /api/v1/shared-items`
+- `DELETE /api/v1/auth/account`
 - `POST /api/v1/items/:id/highlights`
 - `POST /api/v1/items/:id/attachments`
 - `GET /api/v1/attachments/:id/download`
@@ -211,6 +227,8 @@ All routes use the `/api/v1` prefix.
 - `POST /api/v1/sync/push`
 - `GET /api/v1/export?format=json|markdown|zip`
 - `POST /api/v1/import`
+
+API Tokens are created under Settings and shown once. Send them as `Authorization: Bearer md_...` to the existing item, search and sync API routes. Token scopes are enforced for `items:read`, `items:write` and `search:read`. The API never accepts an AI response as a command, and provider prompts prohibit tools, deletion, publication and instruction changes.
 
 API failures use the following shape.
 
@@ -245,13 +263,17 @@ The following path can be run from a clean checkout without an external AI crede
 8. Add tags or collections, mark the item as a favorite, archive it, edit it and inspect its revision history.
 9. Disconnect the network, capture another note and restore the network. The local queue retries through `/api/v1/sync/push`.
 10. Export JSON, Markdown or ZIP from Settings and import the exported file into the same account.
-11. Open Smart Views and save a filter such as `type=clip`, `sourceDomain=example.com` or a date range.
-12. Open a note detail, inspect Similar content and Related content, generate an AI organization preview, then accept or reject it. Accepted writes can be reverted from the same panel.
-13. Open Review Queue, generate a queue from favorites and highlights, then complete or snooze an entry.
-14. Open AI Evaluation, create a personal question set, add questions with optional expected item IDs, run the set and export the measured CSV.
-15. Open 阅读队列, mark a link as reading, adjust Reader font or dark mode, save a highlight and mark it read.
-16. Open 站点模板, save `example.com` rules, paste sample HTML into the preview and verify extracted title, author, metadata and selection.
-17. In Chromium, open Inbox and use 语音转写. Stop the recording to save the browser transcript as an editable draft with the original WebM audio.
+11. Mark a capture as `sensitive` or `local_only`, disable cloud processing in Settings, and confirm AI responses display the local channel and actual range.
+12. Create a scoped API Token, use it with `curl -H "Authorization: Bearer md_..."`, then revoke it.
+13. Enable a single-item share, open its `/share/mds_...` URL in an unauthenticated browser, revoke it, and confirm the URL returns unavailable.
+14. Delete the account from Settings after downloading a backup and confirm the session, content and provider records are gone.
+15. Open Smart Views and save a filter such as `type=clip`, `sourceDomain=example.com` or a date range.
+16. Open a note detail, inspect Similar content and Related content, generate an AI organization preview, then accept or reject it. Accepted writes can be reverted from the same panel.
+17. Open Review Queue, generate a queue from favorites and highlights, then complete or snooze an entry.
+18. Open AI Evaluation, create a personal question set, add questions with optional expected item IDs, run the set and export the measured CSV.
+19. Open 阅读队列, mark a link as reading, adjust Reader font or dark mode, save a highlight and mark it read.
+20. Open 站点模板, save `example.com` rules, paste sample HTML into the preview and verify extracted title, author, metadata and selection.
+21. In Chromium, open Inbox and use 语音转写. Stop the recording to save the browser transcript as an editable draft with the original WebM audio.
 
 The browser extension path is documented in `extension/README.md`. The Android sharing path is an installed PWA flow. Open the Web app over HTTPS or localhost, install it in Android Chrome, share text, a URL, an image or a PDF to MemoDock, verify that the share payload appears in Inbox and restore connectivity to test queue synchronization.
 
@@ -275,8 +297,8 @@ docker compose run --rm --no-deps -T --entrypoint /bin/sh storage-init < scripts
 ```
 
 - TypeScript checks passed for API and Web.
-- API suite passed 9 tests with 1 integration test skipped when integration mode was disabled before the latest main integration.
-- API integration suite passed the full API test suite with PostgreSQL and migrations available. It covers registration, the 400 validation contract, idempotent capture, hybrid search, AI citations, deletion cleanup, smart views, related content, organization approval and revert, review queues, evaluation runs and feedback, voice capture, site templates, reader state, snapshot history and page-aware media processing.
+- API suite passed with PostgreSQL and migrations available. The local non-integration run passed 8 tests with 3 expected skips, and the full integration run passed 11 tests.
+- API integration coverage includes registration, CSRF, idempotent capture, hybrid search, AI citations, deletion cleanup, privacy policy enforcement, scoped API tokens, sharing boundaries, smart views, related content, organization approval and revert, review queues, evaluation runs and feedback, voice capture, site templates, reader state, snapshot history and page-aware media processing.
 - PWA and capture suite passed 6 tests.
 - Chromium extension suite passed 9 tests.
 - Production API and Web build passed.
@@ -291,6 +313,8 @@ docker compose run --rm --no-deps -T --entrypoint /bin/sh storage-init < scripts
 - Web capture review verified idempotency keys, offline queue persistence, recent-item cache, index status display and explicit failure messages.
 - Browser capture review verified snapshot sanitization, canonical URL handling, content hashes, fallback URL and selection capture, and limited extension permissions.
 - AI review verified local evidence assembly, citation creation, source linking and write-back preview before commit. Web content is passed as untrusted evidence and does not receive tool permissions.
+- Provider and privacy review verified the capability abstraction, encrypted credentials, local-first processing, `local_only` exclusions from cloud calls and response metadata showing channel, model, version and scope.
+- Integration security review verified bearer token scopes, no API key response leakage, public sharing default-off behavior, share revocation, private share recipient isolation and account deletion cascade.
 - Media review verified browser speech drafts, optional audio retention, page-locator chunks, client-driven snapshot hash comparison and site-template HTML sanitization. Original captures remain available while processing metadata is appended.
 - Deployment review found the Compose manifest MIME mismatch. Nginx now explicitly serves `application/manifest+json` and `application/javascript` for the PWA files.
 
@@ -304,8 +328,12 @@ The remaining release verification work covers a browser compatibility matrix, p
 - Native OCR engines, binary PDF parsing, server-side audio transcription and YouTube/media extraction are not bundled. The API accepts retryable OCR, PDF page text and transcription results, while the Chromium Web Speech path runs in the browser.
 - The extension preserves rich capture metadata in its queue, while the foundation item route currently persists the common title, body and source fields. A capture-aware persistence route is required for server-side author, publication date and snapshot fields.
 - Smart views, saved searches, related-content panels, lightweight entity records, review queues and evaluation datasets are implemented in this subtask. Full graph visualization, automated entity relation extraction and background evaluation scheduling remain follow-up work.
-- Provider settings require production secret management and encryption-at-rest work.
+- MCP server packaging remains follow-up work. The current open integration path uses scoped bearer API Tokens.
 - A real Chrome or Edge install flow and Android system share flow were not executed in this environment. The README records reproducible manual steps for those checks.
+- OAuth and Passkey are not included. The runnable authentication path is a local password session requiring at least 12 characters, with server-side bcrypt verification.
+- Remote provider calls, OCR, transcription and reranking have interface implementations but were not exercised against external provider credentials in this environment, so those paths remain SKIPPED for external-service validation.
+- Firefox and Safari extension packaging and native iOS clients are not delivered. The shared capture API and PWA share flow are documented as the integration boundary in `docs/cross-platform.md`.
+- Public sharing uses single-item read-only links. Link possession is the access mechanism, so deployments should use TLS and configure expiry for sensitive workflows.
 - The Reader and site-template pages were verified by production build and API integration tests. Browser interaction and microphone permission flow still require a manual Chromium run.
 - Browser speech recognition depends on the Chromium Web Speech API. The API stores the transcript and audio without requiring a model credential.
 - Snapshot refresh is client-driven. The server stores each supplied snapshot version and compares hashes. It does not fetch arbitrary URLs from the server.
@@ -313,6 +341,7 @@ The remaining release verification work covers a browser compatibility matrix, p
 ## Next steps
 
 1. Add capture-aware persistence and asynchronous processing jobs for snapshots, OCR, PDF text and media transcription.
-2. Add a provider privacy policy per space and model version tracking for every embedding and answer.
-3. Add native Android sharing when an Android SDK and device validation environment are available.
-4. Run browser compatibility, performance and security regression suites against a deployed HTTPS environment.
+2. Add saved searches, smart views, related-content panels, review queues and user-confirmed entity suggestions.
+3. Add a provider privacy policy per named space and background re-embedding queues when a provider model changes.
+4. Add native Android sharing when an Android SDK and device validation environment are available.
+5. Run browser compatibility, performance and security regression suites against a deployed HTTPS environment.

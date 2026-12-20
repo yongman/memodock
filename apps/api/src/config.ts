@@ -5,6 +5,7 @@ export const envSchema = z.object({
   API_HOST: z.string().default('0.0.0.0'),
   API_PORT: z.coerce.number().int().positive().default(4000),
   WEB_ORIGIN: z.string().url().default('http://localhost:3000'),
+  PUBLIC_APP_ORIGIN: z.string().url().default('http://localhost:3000'),
   DATABASE_URL: z.string().min(1).default('postgres://memodock:memodock@localhost:5432/memodock'),
   AI_PROVIDER: z.enum(['none', 'openai-compatible', 'anthropic', 'ollama']).default('none'),
   AI_BASE_URL: z.string().url().or(z.literal('')).default(''),
@@ -14,7 +15,8 @@ export const envSchema = z.object({
   OLLAMA_ALLOWED_HOSTS: z.string().default(''),
   SESSION_COOKIE_NAME: z.string().min(1).default('memodock_session'),
   CSRF_COOKIE_NAME: z.string().min(1).default('memodock_csrf'),
-  SESSION_TTL_DAYS: z.coerce.number().int().positive().default(30)
+  SESSION_TTL_DAYS: z.coerce.number().int().positive().default(30),
+  API_TOKEN_SECRET: z.string().min(16).default('development-api-token-secret-change-me')
 }).superRefine((env, ctx) => {
   if (env.AI_PROVIDER !== 'none' && !env.AI_MODEL.trim()) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['AI_MODEL'], message: 'AI_MODEL is required for an external AI provider' });

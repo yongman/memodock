@@ -3,10 +3,16 @@ import { randomUUID } from 'node:crypto';
 
 const base = (process.env.SMOKE_BASE_URL ?? 'http://localhost:3000').replace(/\/$/, '');
 let cookie = '';
+let csrfToken = '';
 async function request(path, options = {}) {
   const response = await fetch(`${base}${path}`, {
     ...options,
-    headers: { ...(options.body ? { 'content-type': 'application/json' } : {}), cookie, ...options.headers },
+    headers: {
+      ...(options.body ? { 'content-type': 'application/json' } : {}),
+      ...(csrfToken ? { 'x-csrf-token': csrfToken } : {}),
+      cookie,
+      ...options.headers
+    },
     signal: AbortSignal.timeout(40_000)
   });
   const text = await response.text();
@@ -22,8 +28,13 @@ const id = randomUUID();
 const registered = await request('/api/v1/auth/register', {
   method: 'POST', body: JSON.stringify({ email: `smoke-${id}@example.invalid`, password: randomUUID(), displayName: 'Compose smoke' })
 });
-cookie = registered.response.headers.get('set-cookie')?.split(';')[0];
-assert.ok(cookie, 'Session cookie missing');
+const setCookies = typeof registered.response.headers.getSetCookie === 'function'
+  ? registered.response.headers.getSetCookie()
+  : (registered.response.headers.get('set-cookie') ?? '').split(/,(?=[^;]+?=)/);
+cookie = setCookies.map((value) => value.split(';')[0]).join('; ');
+assert.ok(cookie, 'Session cookies missing');
+csrfToken = registered.data.csrfToken;
+assert.ok(csrfToken, 'CSRF token missing');
 const payload = { title: `Compose ${id}`, body: `部署验证 中文 code 1274 smoke-${id}`, contentFormat: 'markdown' };
 const capture = () => request('/api/v1/items', {
   method: 'POST', headers: { 'idempotency-key': id }, body: JSON.stringify(payload)

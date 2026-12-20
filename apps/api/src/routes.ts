@@ -5,9 +5,8 @@ import { z } from 'zod';
 import { answerWithEvidence, createConversation, lineDiff } from './ai.js';
 import { config } from './config.js';
 import { pool } from './db.js';
-import { createLocalEmbedding, normalizeSearchText, vectorLiteral } from './embedding.js';
+import { EMBEDDING_DIMENSIONS, createLocalEmbedding, normalizeSearchText, vectorLiteral } from './embedding.js';
 import { AppError } from './errors.js';
-import { createSession, destroySession, hashPassword, requireUser, verifyPassword } from './auth.js';
 import {
   allowedOllamaHosts,
   assertProviderUrlSafe,
@@ -18,6 +17,9 @@ import {
   safeAttachmentContentType,
   safeAttachmentFilename
 } from './security.js';
+import { createSession, destroySession, hashPassword, requireSessionUser, requireUser, verifyPassword } from './auth.js';
+import { getPrivacyPolicy, normalizePrivacyClass, type PrivacyClass } from './privacy.js';
+import { createEmbeddingForProvider, getProviderConfig, providerFingerprint } from './providers.js';
 import {
   applySiteTemplate,
   contentHash as mediaContentHash,
@@ -28,7 +30,7 @@ import {
 
 const credentialsSchema = z.object({
   email: z.string().email().transform((value) => value.toLowerCase()),
-  password: z.string().min(8).max(128),
+  password: z.string().min(12).max(128),
   displayName: z.string().trim().min(1).max(80).optional()
 });
 
@@ -38,6 +40,7 @@ const itemSchema = z.object({
   type: z.enum(['note', 'link', 'clip', 'image', 'file']).default('note'),
   contentFormat: z.enum(['plain', 'markdown', 'code']).default('plain'),
   sourceUrl: z.string().url().max(2_048).optional(),
+  privacyClass: z.enum(['standard', 'sensitive', 'local_only']).optional(),
   sourceTitle: z.string().trim().max(500).optional(),
   sourceAuthor: z.string().trim().max(500).optional(),
   sourcePublishedAt: z.string().datetime().optional(),
@@ -251,6 +254,7 @@ async function itemById(ownerId: string, itemId: string, includeDeleted = false)
             i.reader_status AS "readerStatus", i.read_progress AS "readProgress",
             i.read_at AS "readAt", i.remind_at AS "remindAt",
             i.reader_settings AS "readerSettings", i.link_status AS "linkStatus",
+            i.privacy_class AS "privacyClass",
             i.status, i.is_favorite AS "isFavorite", i.capture_status AS "captureStatus",
             i.index_status AS "indexStatus", i.index_error AS "indexError",
             i.content_hash AS "contentHash", i.ai_summary AS "aiSummary",
@@ -346,6 +350,7 @@ async function findItems(ownerId: string, input: SearchInput) {
             i.reader_status AS "readerStatus", i.read_progress AS "readProgress",
             i.read_at AS "readAt", i.remind_at AS "remindAt",
             i.reader_settings AS "readerSettings", i.link_status AS "linkStatus",
+            i.privacy_class AS "privacyClass",
             i.status, i.is_favorite AS "isFavorite", i.capture_status AS "captureStatus",
             i.index_status AS "indexStatus", i.index_error AS "indexError",
             i.created_at AS "createdAt", i.updated_at AS "updatedAt",
@@ -396,6 +401,32 @@ function exportMarkdown(items: Array<{ title: string; body: string; sourceUrl?: 
   ].join('\n')).join('\n\n---\n\n');
 }
 
+async function embeddingForItem(ownerId: string, title: string, body: string) {
+  const result = await createEmbeddingForProvider(ownerId, `${title}\n${body}`);
+  if (result.dimensions !== EMBEDDING_DIMENSIONS) {
+    return {
+      vector: vectorLiteral(`${title}\n${body}`),
+      model: 'local-hash',
+      version: '1',
+      dimensions: EMBEDDING_DIMENSIONS
+    };
+  }
+  return {
+    vector: `[${result.vector.join(',')}]`,
+    model: result.model,
+    version: result.version,
+    dimensions: result.dimensions
+  };
+}
+
+function rawToken() {
+  return `md_${randomUUID().replaceAll('-', '')}${randomUUID().replaceAll('-', '')}`;
+}
+
+function tokenHash(token: string) {
+  return createHash('sha256').update(`${config.API_TOKEN_SECRET}:${token}`).digest('hex');
+}
+
 async function siteTemplateForDomain(ownerId: string, domain: string) {
   const result = await pool.query(
     `SELECT id, name, domain_pattern AS "domainPattern", rules, enabled,
@@ -444,6 +475,7 @@ export async function registerRoutes(app: FastifyInstance) {
     if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method)) return;
     if (!request.url.startsWith('/api/v1/')) return;
     if (request.url.startsWith('/api/v1/auth/register') || request.url.startsWith('/api/v1/auth/login')) return;
+    if (request.headers.authorization?.startsWith('Bearer ')) return;
     const received = request.headers['x-csrf-token'];
     const receivedToken = Array.isArray(received) ? received[0] : received;
     if (!csrfTokensMatch(request.cookies[config.CSRF_COOKIE_NAME], receivedToken)) {
@@ -605,13 +637,13 @@ export async function registerRoutes(app: FastifyInstance) {
   });
 
   app.get('/api/v1/items', async (request) => {
-    const user = await requireUser(request);
+    const user = await requireUser(request, 'items:read');
     const input = listQuerySchema.parse(request.query);
     return { items: await findItems(user.id, input) };
   });
 
   app.get('/api/v1/search', async (request) => {
-    const user = await requireUser(request);
+    const user = await requireUser(request, 'search:read');
     const input = listQuerySchema.extend({ q: z.string().min(1).max(500) }).parse(request.query);
     return {
       query: normalizeSearchText(input.q),
@@ -693,7 +725,7 @@ export async function registerRoutes(app: FastifyInstance) {
   });
 
   app.get('/api/v1/items/:itemId', async (request) => {
-    const user = await requireUser(request);
+    const user = await requireUser(request, 'items:read');
     const { itemId } = request.params as { itemId: string };
     const item = await requireItem(user.id, itemId);
     const [revisions, attachments, highlights, actions, entities] = await Promise.all([
@@ -837,8 +869,10 @@ export async function registerRoutes(app: FastifyInstance) {
   });
 
   app.post('/api/v1/items', async (request, reply) => {
-    const user = await requireUser(request);
+    const user = await requireUser(request, 'items:write');
     const input = itemSchema.parse(request.body);
+    const policy = await getPrivacyPolicy(user.id);
+    const privacyClass = normalizePrivacyClass(input.privacyClass, policy.defaultPrivacyClass);
     const headerKey = request.headers['idempotency-key'];
     const idempotencyKey = input.idempotencyKey ?? (Array.isArray(headerKey) ? headerKey[0] : headerKey);
     if (idempotencyKey) {
@@ -860,7 +894,7 @@ export async function registerRoutes(app: FastifyInstance) {
       ...(capture?.extraction_error ? { extractionError: capture.extraction_error } : {})
     };
     const source = normalizedSource(input.sourceUrl);
-    const embedding = `[${createLocalEmbedding(`${input.title}\n${input.body}`).join(',')}]`;
+    const embedding = await embeddingForItem(user.id, input.title, input.body);
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
@@ -868,16 +902,17 @@ export async function registerRoutes(app: FastifyInstance) {
         `INSERT INTO knowledge_items
           (owner_id, title, body, type, content_format, source_url, normalized_url, source_domain,
            source_title, source_author, source_published_at, source_metadata, capture_method,
-           content_hash, embedding, capture_status, index_status)
+           content_hash, embedding, embedding_model, embedding_version, embedding_dimensions,
+           privacy_class, capture_status, index_status)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13,
-                 $14, $15::vector, 'captured', 'indexed')
+                 $14, $15::vector, $16, $17, $18, $19, 'captured', 'indexed')
          RETURNING id, title, body, type, content_format AS "contentFormat",
                    source_url AS "sourceUrl", source_domain AS "sourceDomain",
                    source_title AS "sourceTitle", source_author AS "sourceAuthor",
                    source_published_at AS "sourcePublishedAt",
                    source_metadata AS "sourceMetadata", capture_method AS "captureMethod",
                    reader_status AS "readerStatus", read_progress AS "readProgress",
-                   link_status AS "linkStatus", status,
+                   link_status AS "linkStatus", privacy_class AS "privacyClass", status,
                    is_favorite AS "isFavorite", capture_status AS "captureStatus",
                    index_status AS "indexStatus", created_at AS "createdAt", updated_at AS "updatedAt"`,
         [
@@ -885,7 +920,8 @@ export async function registerRoutes(app: FastifyInstance) {
           source.sourceUrl, source.normalizedUrl, source.sourceDomain,
           input.sourceTitle ?? null, input.sourceAuthor ?? capture?.author ?? null, input.sourcePublishedAt ?? null,
           JSON.stringify(sourceMetadata), captureMethod,
-          contentHash(input.title, input.body, input.sourceUrl), embedding
+          contentHash(input.title, input.body, input.sourceUrl), embedding.vector,
+          embedding.model, embedding.version, embedding.dimensions, privacyClass
         ]
       );
       const created = itemResult.rows[0];
@@ -1037,6 +1073,7 @@ export async function registerRoutes(app: FastifyInstance) {
     const nextBody = input.body ?? current.body;
     const nextFormat = input.contentFormat ?? current.contentFormat;
     const nextSourceUrl = input.sourceUrl ?? current.sourceUrl;
+    const nextPrivacyClass = normalizePrivacyClass(input.privacyClass, current.privacyClass as PrivacyClass);
     const nextSourceTitle = input.sourceTitle ?? current.sourceTitle;
     const nextSourceAuthor = input.sourceAuthor ?? current.sourceAuthor;
     const nextSourcePublishedAt = input.sourcePublishedAt ?? current.sourcePublishedAt;
@@ -1047,29 +1084,33 @@ export async function registerRoutes(app: FastifyInstance) {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      const embedding = await embeddingForItem(user.id, nextTitle, nextBody);
       const result = await client.query(
         `UPDATE knowledge_items
          SET title = $1, body = $2, content_format = $3, source_url = $4, normalized_url = $5,
              source_domain = $6, source_title = $7, source_author = $8,
              source_published_at = $9, source_metadata = $10::jsonb, capture_method = $11,
              content_hash = $12, embedding = $13::vector,
-             status = $14, is_favorite = $15, index_status = 'indexed', index_error = NULL
-         WHERE id = $16 AND owner_id = $17 AND deleted_at IS NULL
+             embedding_model = $14, embedding_version = $15, embedding_dimensions = $16,
+             privacy_class = $17, status = $18, is_favorite = $19,
+             index_status = 'indexed', index_error = NULL
+         WHERE id = $20 AND owner_id = $21 AND deleted_at IS NULL
          RETURNING id, title, body, type, content_format AS "contentFormat",
                    source_url AS "sourceUrl", source_domain AS "sourceDomain",
                    source_title AS "sourceTitle", source_author AS "sourceAuthor",
                    source_published_at AS "sourcePublishedAt",
                    source_metadata AS "sourceMetadata", capture_method AS "captureMethod",
                    reader_status AS "readerStatus", read_progress AS "readProgress",
-                   link_status AS "linkStatus", status,
+                   link_status AS "linkStatus", privacy_class AS "privacyClass", status,
                    is_favorite AS "isFavorite", capture_status AS "captureStatus",
                    index_status AS "indexStatus", created_at AS "createdAt", updated_at AS "updatedAt"`,
         [
           nextTitle, nextBody, nextFormat, source.sourceUrl, source.normalizedUrl, source.sourceDomain,
           nextSourceTitle, nextSourceAuthor, nextSourcePublishedAt, JSON.stringify(nextSourceMetadata),
           nextCaptureMethod, contentHash(nextTitle, nextBody, nextSourceUrl ?? undefined),
-          `[${createLocalEmbedding(`${nextTitle}\n${nextBody}`).join(',')}]`,
-          input.status ?? current.status, input.isFavorite ?? current.isFavorite, itemId, user.id
+          embedding.vector, embedding.model, embedding.version, embedding.dimensions,
+          nextPrivacyClass, input.status ?? current.status, input.isFavorite ?? current.isFavorite,
+          itemId, user.id
         ]
       );
       if (!result.rows[0]) throw new AppError('item_not_found', 'Content was not found', 404);
@@ -1654,6 +1695,7 @@ export async function registerRoutes(app: FastifyInstance) {
     if (!conversation.rows[0]) throw new AppError('conversation_not_found', 'Conversation was not found', 404);
     const messages = await pool.query(
       `SELECT m.id, m.role, m.content, m.created_at AS "createdAt",
+              m.processing_metadata AS "processingMetadata",
               COALESCE((SELECT json_agg(json_build_object(
                 'id', c.id, 'itemId', c.item_id, 'title', c.title, 'excerpt', c.excerpt,
                 'sourceUrl', c.source_url, 'locator', c.locator
@@ -1685,7 +1727,8 @@ export async function registerRoutes(app: FastifyInstance) {
       sourceUrl: item.sourceUrl as string | null,
       sourceTitle: item.title as string,
       sourceDomain: item.sourceDomain as string | null,
-      score: Number(item.score ?? 0)
+      score: Number(item.score ?? 0),
+      privacyClass: item.privacyClass as PrivacyClass
     }));
     const generated = await answerWithEvidence(user.id, input.question, evidence);
     const client = await pool.connect();
@@ -1701,12 +1744,14 @@ export async function registerRoutes(app: FastifyInstance) {
         [conversationId, user.id, input.question]
       );
       const assistantMessage = await client.query(
-        `INSERT INTO chat_messages (conversation_id, owner_id, role, content)
-         VALUES ($1, $2, 'assistant', $3) RETURNING id, role, content, created_at AS "createdAt"`,
-        [conversationId, user.id, generated.answer]
+        `INSERT INTO chat_messages (conversation_id, owner_id, role, content, processing_metadata)
+         VALUES ($1, $2, 'assistant', $3, $4::jsonb)
+         RETURNING id, role, content, processing_metadata AS "processingMetadata", created_at AS "createdAt"`,
+        [conversationId, user.id, generated.answer, JSON.stringify(generated.processing)]
       );
       const citations = [];
-      for (const item of evidence) {
+      const citedEvidence = evidence.filter((item) => generated.evidenceIds.includes(item.id));
+      for (const item of citedEvidence) {
         const citation = await client.query(
           `INSERT INTO citations (message_id, owner_id, item_id, title, excerpt, source_url, locator)
            VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -1723,7 +1768,8 @@ export async function registerRoutes(app: FastifyInstance) {
         question: userMessage.rows[0],
         scope: { view: input.view, collectionId: input.collectionId ?? null, tagId: input.tagId ?? null },
         provider: generated.provider,
-        evidenceSufficient: evidence.length > 0
+        processing: generated.processing,
+        evidenceSufficient: citedEvidence.length > 0
       };
     } catch (error) {
       await client.query('ROLLBACK');
@@ -1785,18 +1831,20 @@ export async function registerRoutes(app: FastifyInstance) {
       if (currentRevision.rows[0].revisionNumber !== draft.baseRevision) {
         throw new AppError('draft_conflict', 'The note changed after this preview was generated', 409);
       }
+      const embedding = await embeddingForItem(user.id, draft.proposedTitle, draft.proposedBody);
       const nextRevision = draft.baseRevision + 1;
       const updated = await client.query(
         `UPDATE knowledge_items
-         SET title = $1, body = $2, content_hash = $3, embedding = $4::vector
-         WHERE id = $5 AND owner_id = $6
+         SET title = $1, body = $2, content_hash = $3, embedding = $4::vector,
+             embedding_model = $5, embedding_version = $6, embedding_dimensions = $7
+         WHERE id = $8 AND owner_id = $9
          RETURNING id, title, body, type, content_format AS "contentFormat",
                    source_url AS "sourceUrl", status, is_favorite AS "isFavorite",
                    created_at AS "createdAt", updated_at AS "updatedAt"`,
         [
           draft.proposedTitle, draft.proposedBody,
           contentHash(draft.proposedTitle, draft.proposedBody, item.sourceUrl ?? undefined),
-          `[${createLocalEmbedding(`${draft.proposedTitle}\n${draft.proposedBody}`).join(',')}]`,
+          embedding.vector, embedding.model, embedding.version, embedding.dimensions,
           item.id, user.id
         ]
       );
@@ -2480,9 +2528,12 @@ export async function registerRoutes(app: FastifyInstance) {
   });
 
   app.get('/api/v1/settings/providers', async (request) => {
-    const user = await requireUser(request);
+    const user = await requireSessionUser(request);
     const result = await pool.query(
-      `SELECT provider, base_url AS "baseUrl", model, is_default AS "isDefault",
+      `SELECT provider, base_url AS "baseUrl", model, embedding_model AS "embeddingModel",
+              embedding_version AS "embeddingVersion", embedding_dimensions AS "embeddingDimensions",
+              reranker_model AS "rerankerModel", ocr_model AS "ocrModel",
+              transcribe_model AS "transcribeModel", is_default AS "isDefault",
               (encrypted_api_key IS NOT NULL AND encrypted_api_key <> '') AS "hasApiKey",
               updated_at AS "updatedAt"
        FROM provider_settings WHERE owner_id = $1 ORDER BY is_default DESC, provider`,
@@ -2492,47 +2543,394 @@ export async function registerRoutes(app: FastifyInstance) {
   });
 
   app.put('/api/v1/settings/providers/:provider', async (request) => {
-    const user = await requireUser(request);
+    const user = await requireSessionUser(request);
     const { provider } = request.params as { provider: string };
-    const providerName = z.enum(['openai-compatible', 'anthropic', 'ollama', 'none']).parse(provider);
+    const providerName = z.enum(['openai-compatible', 'anthropic', 'ollama', 'custom', 'none']).parse(provider);
     const input = z.object({
       baseUrl: z.string().url().optional(),
       model: z.string().trim().max(200).optional(),
+      embeddingModel: z.string().trim().max(200).optional(),
+      embeddingVersion: z.string().trim().max(80).optional(),
+      embeddingDimensions: z.number().int().positive().max(16_384).optional(),
+      rerankerModel: z.string().trim().max(200).optional(),
+      ocrModel: z.string().trim().max(200).optional(),
+      transcribeModel: z.string().trim().max(200).optional(),
       apiKey: z.string().max(500).optional(),
       isDefault: z.boolean().default(true)
     }).parse(request.body);
+    if (input.embeddingDimensions && input.embeddingDimensions !== EMBEDDING_DIMENSIONS) {
+      throw new AppError(
+        'embedding_dimension_unsupported',
+        `This PostgreSQL vector index requires ${EMBEDDING_DIMENSIONS} dimensions`,
+        400
+      );
+    }
+    const previous = await pool.query<{
+      embeddingModel: string | null;
+      embeddingVersion: string | null;
+      embeddingDimensions: number | null;
+    }>(
+      `SELECT embedding_model AS "embeddingModel", embedding_version AS "embeddingVersion",
+              embedding_dimensions AS "embeddingDimensions"
+       FROM provider_settings WHERE owner_id = $1 AND provider = $2`,
+      [user.id, providerName]
+    );
     if (input.baseUrl) {
-      await assertProviderUrlSafe(input.baseUrl, providerName, { allowedPrivateHosts: providerName === 'ollama' ? allowedOllamaHosts() : [] });
+      await assertProviderUrlSafe(
+        input.baseUrl,
+        providerName === 'custom' ? 'openai-compatible' : providerName,
+        { allowedPrivateHosts: providerName === 'ollama' ? allowedOllamaHosts() : [] }
+      );
     }
     const encryptedApiKey = input.apiKey ? encryptProviderKey(input.apiKey) : '';
     const result = await pool.query(
-      `INSERT INTO provider_settings (owner_id, provider, base_url, model, encrypted_api_key, is_default)
-       VALUES ($1, $2, $3, $4, NULLIF($5, ''), $6)
+      `INSERT INTO provider_settings
+        (owner_id, provider, base_url, model, embedding_model, embedding_version,
+         embedding_dimensions, reranker_model, ocr_model, transcribe_model,
+         encrypted_api_key, is_default)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULLIF($11, ''), $12)
        ON CONFLICT (owner_id, provider) DO UPDATE SET
          base_url = EXCLUDED.base_url,
          model = EXCLUDED.model,
+         embedding_model = EXCLUDED.embedding_model,
+         embedding_version = EXCLUDED.embedding_version,
+         embedding_dimensions = EXCLUDED.embedding_dimensions,
+         reranker_model = EXCLUDED.reranker_model,
+         ocr_model = EXCLUDED.ocr_model,
+         transcribe_model = EXCLUDED.transcribe_model,
          encrypted_api_key = COALESCE(NULLIF(EXCLUDED.encrypted_api_key, ''), provider_settings.encrypted_api_key),
          is_default = EXCLUDED.is_default
-       RETURNING provider, base_url AS "baseUrl", model, is_default AS "isDefault",
+       RETURNING provider, base_url AS "baseUrl", model, embedding_model AS "embeddingModel",
+                 embedding_version AS "embeddingVersion", embedding_dimensions AS "embeddingDimensions",
+                 reranker_model AS "rerankerModel", ocr_model AS "ocrModel",
+                 transcribe_model AS "transcribeModel", is_default AS "isDefault",
                  (encrypted_api_key IS NOT NULL AND encrypted_api_key <> '') AS "hasApiKey"`,
-      [user.id, providerName, input.baseUrl ?? null, input.model ?? null, encryptedApiKey, input.isDefault]
+      [
+        user.id, providerName, input.baseUrl ?? null, input.model ?? null,
+        input.embeddingModel ?? 'local-hash', input.embeddingVersion ?? '1',
+        input.embeddingDimensions ?? EMBEDDING_DIMENSIONS, input.rerankerModel ?? null,
+        input.ocrModel ?? null, input.transcribeModel ?? null,
+        encryptedApiKey, input.isDefault
+      ]
     );
     if (input.isDefault) {
       await pool.query(`UPDATE provider_settings SET is_default = false WHERE owner_id = $1 AND provider <> $2`, [user.id, providerName]);
     }
-    return { provider: result.rows[0] };
+    const changedEmbedding = previous.rows[0]
+      && (
+        previous.rows[0].embeddingModel !== (input.embeddingModel ?? 'local-hash')
+        || previous.rows[0].embeddingVersion !== (input.embeddingVersion ?? '1')
+        || previous.rows[0].embeddingDimensions !== (input.embeddingDimensions ?? EMBEDDING_DIMENSIONS)
+      );
+    let reembeddingQueued = 0;
+    if (changedEmbedding) {
+      const queued = await pool.query(
+        `INSERT INTO processing_jobs (owner_id, item_id, job_type, status)
+         SELECT $1, i.id, 'reembed', 'pending'
+         FROM knowledge_items i
+         WHERE i.owner_id = $1 AND i.deleted_at IS NULL
+           AND NOT EXISTS (
+             SELECT 1 FROM processing_jobs p
+             WHERE p.owner_id = i.owner_id AND p.item_id = i.id
+               AND p.job_type = 'reembed' AND p.status IN ('pending', 'running')
+           )`,
+        [user.id]
+      );
+      reembeddingQueued = queued.rowCount ?? 0;
+    }
+    return { provider: result.rows[0], reembeddingQueued };
   });
 
   app.delete('/api/v1/settings/providers/:provider', async (request, reply) => {
-    const user = await requireUser(request);
+    const user = await requireSessionUser(request);
     const { provider } = request.params as { provider: string };
-    const providerName = z.enum(['openai-compatible', 'anthropic', 'ollama', 'none']).parse(provider);
+    const providerName = z.enum(['openai-compatible', 'anthropic', 'ollama', 'custom', 'none']).parse(provider);
     await pool.query('DELETE FROM provider_settings WHERE owner_id = $1 AND provider = $2', [user.id, providerName]);
     return reply.status(204).send();
   });
 
-  app.get('/api/v1/sync/status', async (request) => {
+  app.get('/api/v1/settings/providers/active', async (request) => {
+    const user = await requireSessionUser(request);
+    const setting = await getProviderConfig(user.id);
+    return {
+      provider: setting.provider,
+      model: setting.chatModel,
+      embeddingModel: setting.embeddingModel,
+      embeddingVersion: setting.embeddingVersion,
+      embeddingDimensions: setting.embeddingDimensions,
+      capabilities: ['chat', 'embedding', 'reranker', 'ocr', 'transcribe'],
+      fingerprint: providerFingerprint(setting),
+      hasApiKey: Boolean(setting.apiKey)
+    };
+  });
+
+  app.get('/api/v1/settings/privacy', async (request) => {
+    const user = await requireSessionUser(request);
+    const policy = await getPrivacyPolicy(user.id);
+    return {
+      policy,
+      visiblePolicy: {
+        cloudProcessing: policy.cloudAllowed ? 'allowed by policy' : 'disabled',
+        defaultChannel: policy.localFirst ? 'local' : 'provider',
+        sensitiveContent: policy.cloudContentScope === 'all' ? 'allowed' : 'local only'
+      }
+    };
+  });
+
+  app.put('/api/v1/settings/privacy', async (request) => {
+    const user = await requireSessionUser(request);
+    const input = z.object({
+      cloudAllowed: z.boolean(),
+      localFirst: z.boolean(),
+      cloudContentScope: z.enum(['all', 'standard_only']),
+      defaultPrivacyClass: z.enum(['standard', 'sensitive', 'local_only'])
+    }).parse(request.body);
+    const result = await pool.query(
+      `INSERT INTO privacy_policies
+        (owner_id, cloud_allowed, local_first, cloud_content_scope, default_privacy_class)
+       VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (owner_id) DO UPDATE SET
+         cloud_allowed = EXCLUDED.cloud_allowed,
+         local_first = EXCLUDED.local_first,
+         cloud_content_scope = EXCLUDED.cloud_content_scope,
+         default_privacy_class = EXCLUDED.default_privacy_class
+       RETURNING cloud_allowed AS "cloudAllowed", local_first AS "localFirst",
+                 cloud_content_scope AS "cloudContentScope",
+                 default_privacy_class AS "defaultPrivacyClass"`,
+      [user.id, input.cloudAllowed, input.localFirst, input.cloudContentScope, input.defaultPrivacyClass]
+    );
+    return { policy: result.rows[0] };
+  });
+
+  app.post('/api/v1/settings/api-tokens', async (request, reply) => {
+    const user = await requireSessionUser(request);
+    const input = z.object({
+      name: z.string().trim().min(1).max(80),
+      scopes: z.array(z.enum(['items:read', 'items:write', 'search:read', 'sync:read', 'sync:write'])).min(1).max(5).default(['items:read'])
+    }).parse(request.body);
+    const token = rawToken();
+    const result = await pool.query(
+      `INSERT INTO api_tokens (owner_id, name, token_hash, token_prefix, scopes)
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING id, name, token_prefix AS "tokenPrefix", scopes, created_at AS "createdAt"`,
+      [user.id, input.name, tokenHash(token), token.slice(0, 12), input.scopes]
+    );
+    return reply.status(201).send({ token, apiToken: result.rows[0] });
+  });
+
+  app.get('/api/v1/settings/api-tokens', async (request) => {
+    const user = await requireSessionUser(request);
+    const result = await pool.query(
+      `SELECT id, name, token_prefix AS "tokenPrefix", scopes,
+              created_at AS "createdAt", last_used_at AS "lastUsedAt"
+       FROM api_tokens WHERE owner_id = $1 AND revoked_at IS NULL
+       ORDER BY created_at DESC`,
+      [user.id]
+    );
+    return { apiTokens: result.rows };
+  });
+
+  app.delete('/api/v1/settings/api-tokens/:tokenId', async (request, reply) => {
+    const user = await requireSessionUser(request);
+    const { tokenId } = request.params as { tokenId: string };
+    await pool.query(
+      `UPDATE api_tokens SET revoked_at = now()
+       WHERE id = $1 AND owner_id = $2 AND revoked_at IS NULL`,
+      [tokenId, user.id]
+    );
+    return reply.status(204).send();
+  });
+
+  app.post('/api/v1/items/:itemId/share', async (request, reply) => {
+    const user = await requireUser(request, 'items:write');
+    const { itemId } = request.params as { itemId: string };
+    await requireItem(user.id, itemId);
+    const input = z.object({ expiresAt: z.string().datetime().nullable().optional() }).parse(request.body ?? {});
+    const token = `mds_${randomUUID().replaceAll('-', '')}${randomUUID().replaceAll('-', '')}`;
+    const result = await pool.query(
+      `INSERT INTO public_shares (owner_id, item_id, token_hash, token_prefix, expires_at)
+       VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (owner_id, item_id) DO UPDATE SET
+         token_hash = EXCLUDED.token_hash,
+         token_prefix = EXCLUDED.token_prefix,
+         expires_at = EXCLUDED.expires_at,
+         revoked_at = NULL,
+         created_at = now()
+       RETURNING id, access_scope AS "accessScope", created_at AS "createdAt", expires_at AS "expiresAt"`,
+      [user.id, itemId, tokenHash(token), token.slice(0, 12), input.expiresAt ?? null]
+    );
+    const share = result.rows[0];
+    return reply.status(201).send({
+      share: {
+        ...share,
+        enabled: true,
+        readOnly: true,
+        shareUrl: `${config.PUBLIC_APP_ORIGIN}/share/${token}`,
+        revokeEndpoint: `/api/v1/items/${itemId}/share`
+      }
+    });
+  });
+
+  app.get('/api/v1/items/:itemId/share', async (request) => {
+    const user = await requireUser(request, 'items:read');
+    const { itemId } = request.params as { itemId: string };
+    await requireItem(user.id, itemId);
+    const result = await pool.query(
+      `SELECT id, access_scope AS "accessScope", token_prefix AS "tokenPrefix",
+              created_at AS "createdAt", expires_at AS "expiresAt"
+       FROM public_shares
+       WHERE owner_id = $1 AND item_id = $2 AND revoked_at IS NULL
+         AND (expires_at IS NULL OR expires_at > now())`,
+      [user.id, itemId]
+    );
+    return {
+      enabled: Boolean(result.rows[0]),
+      share: result.rows[0] ? {
+        ...result.rows[0],
+        readOnly: true,
+        revokeEndpoint: `/api/v1/items/${itemId}/share`
+      } : null
+    };
+  });
+
+  app.delete('/api/v1/items/:itemId/share', async (request, reply) => {
+    const user = await requireUser(request, 'items:write');
+    const { itemId } = request.params as { itemId: string };
+    await requireItem(user.id, itemId);
+    await pool.query(
+      `UPDATE public_shares SET revoked_at = now()
+       WHERE owner_id = $1 AND item_id = $2 AND revoked_at IS NULL`,
+      [user.id, itemId]
+    );
+    return reply.status(204).send();
+  });
+
+  app.get('/api/v1/public/shares/:token', async (request) => {
+    const { token } = request.params as { token: string };
+    if (!/^mds_[a-f0-9]{64}$/.test(token)) {
+      throw new AppError('share_not_found', 'This share is unavailable', 404);
+    }
+    const result = await pool.query(
+      `SELECT i.id, i.title, i.body, i.source_url AS "sourceUrl",
+              i.source_domain AS "sourceDomain", i.created_at AS "createdAt",
+              i.updated_at AS "updatedAt", s.access_scope AS "accessScope"
+       FROM public_shares s
+       JOIN knowledge_items i ON i.id = s.item_id AND i.owner_id = s.owner_id
+       WHERE s.token_hash = $1 AND s.revoked_at IS NULL
+         AND (s.expires_at IS NULL OR s.expires_at > now())
+         AND i.deleted_at IS NULL`,
+      [tokenHash(token)]
+    );
+    if (!result.rows[0]) throw new AppError('share_not_found', 'This share is unavailable', 404);
+    return { share: result.rows[0] };
+  });
+
+  app.post('/api/v1/items/:itemId/shares', async (request, reply) => {
+    const user = await requireUser(request, 'items:write');
+    const { itemId } = request.params as { itemId: string };
+    await requireItem(user.id, itemId);
+    const input = z.object({
+      granteeEmail: z.string().email().transform((value) => value.toLowerCase()),
+      permission: z.enum(['read', 'write']).default('read')
+    }).parse(request.body);
+    const grantee = await pool.query<{ id: string; email: string; displayName: string }>(
+      `SELECT id, email, display_name AS "displayName"
+       FROM users WHERE email = $1 AND deleted_at IS NULL`,
+      [input.granteeEmail]
+    );
+    if (!grantee.rows[0] || grantee.rows[0].id === user.id) {
+      throw new AppError('share_recipient_not_found', 'Choose another existing MemoDock account', 404);
+    }
+    const result = await pool.query(
+      `INSERT INTO item_shares (owner_id, item_id, grantee_user_id, permission, revoked_at)
+       VALUES ($1, $2, $3, $4, NULL)
+       ON CONFLICT (item_id, grantee_user_id) DO UPDATE SET
+         owner_id = EXCLUDED.owner_id, permission = EXCLUDED.permission, revoked_at = NULL
+       RETURNING id, permission, created_at AS "createdAt"`,
+      [user.id, itemId, grantee.rows[0].id, input.permission]
+    );
+    return reply.status(201).send({ share: { ...result.rows[0], grantee: grantee.rows[0] } });
+  });
+
+  app.get('/api/v1/items/:itemId/shares', async (request) => {
+    const user = await requireUser(request, 'items:read');
+    const { itemId } = request.params as { itemId: string };
+    await requireItem(user.id, itemId);
+    const result = await pool.query(
+      `SELECT s.id, s.permission, s.created_at AS "createdAt",
+              u.email, u.display_name AS "displayName"
+       FROM item_shares s JOIN users u ON u.id = s.grantee_user_id
+       WHERE s.owner_id = $1 AND s.item_id = $2 AND s.revoked_at IS NULL
+       ORDER BY s.created_at DESC`,
+      [user.id, itemId]
+    );
+    return { shares: result.rows };
+  });
+
+  app.delete('/api/v1/items/:itemId/shares/:shareId', async (request, reply) => {
+    const user = await requireUser(request, 'items:write');
+    const { itemId, shareId } = request.params as { itemId: string; shareId: string };
+    await pool.query(
+      `UPDATE item_shares SET revoked_at = now()
+       WHERE id = $1 AND item_id = $2 AND owner_id = $3 AND revoked_at IS NULL`,
+      [shareId, itemId, user.id]
+    );
+    return reply.status(204).send();
+  });
+
+  app.get('/api/v1/shared-items', async (request) => {
+    const user = await requireUser(request, 'items:read');
+    const result = await pool.query(
+      `SELECT i.id, i.title, i.body, i.type, i.content_format AS "contentFormat",
+              i.source_url AS "sourceUrl", i.source_domain AS "sourceDomain",
+              i.created_at AS "createdAt", i.updated_at AS "updatedAt",
+              s.permission, u.email AS "ownerEmail", u.display_name AS "ownerDisplayName"
+       FROM item_shares s
+       JOIN knowledge_items i ON i.id = s.item_id AND i.owner_id = s.owner_id
+       JOIN users u ON u.id = s.owner_id
+       WHERE s.grantee_user_id = $1 AND s.revoked_at IS NULL AND i.deleted_at IS NULL
+       ORDER BY i.updated_at DESC`,
+      [user.id]
+    );
+    return { items: result.rows };
+  });
+
+  app.get('/api/v1/account/backup', async (request, reply) => {
+    await requireUser(request, 'items:read');
+    const format = z.enum(['json', 'markdown', 'zip']).parse((request.query as { format?: string }).format ?? 'zip');
+    const headers: Record<string, string> = {};
+    if (typeof request.headers.cookie === 'string') headers.cookie = request.headers.cookie;
+    if (typeof request.headers.authorization === 'string') headers.authorization = request.headers.authorization;
+    return app.inject({
+      method: 'GET',
+      url: `/api/v1/export?format=${format}`,
+      headers
+    }).then((response) => {
+      reply.code(response.statusCode);
+      for (const [name, value] of Object.entries(response.headers)) {
+        if (typeof value === 'string') reply.header(name, value);
+      }
+      return reply.send(response.rawPayload);
+    });
+  });
+
+  app.delete('/api/v1/auth/account', async (request, reply) => {
     const user = await requireUser(request);
+    if (user.authMethod !== 'session') throw new AppError('session_required', 'Account deletion requires the signed-in session', 403);
+    const input = z.object({ password: z.string().min(12).max(128), confirmEmail: z.string().email() }).parse(request.body);
+    if (input.confirmEmail.toLowerCase() !== user.email || !(await verifyPassword(input.password, (await pool.query<{ passwordHash: string }>(
+      `SELECT password_hash AS "passwordHash" FROM users WHERE id = $1 AND deleted_at IS NULL`,
+      [user.id]
+    )).rows[0]?.passwordHash ?? ''))) {
+      throw new AppError('account_confirmation_failed', 'Password and email confirmation did not match', 403);
+    }
+    await pool.query('DELETE FROM users WHERE id = $1', [user.id]);
+    reply.clearCookie(config.SESSION_COOKIE_NAME, { path: '/' });
+    return reply.status(204).send();
+  });
+
+  app.get('/api/v1/sync/status', async (request) => {
+    const user = await requireUser(request, 'sync:read');
     const result = await pool.query(
       `SELECT count(*) FILTER (WHERE status = 'pending')::int AS "pendingEvents",
               count(*) FILTER (WHERE status = 'failed')::int AS "failedEvents",
@@ -2550,7 +2948,7 @@ export async function registerRoutes(app: FastifyInstance) {
   });
 
   app.get('/api/v1/sync/pull', async (request) => {
-    const user = await requireUser(request);
+    const user = await requireUser(request, 'sync:read');
     const input = z.object({ since: z.string().datetime().optional(), limit: z.coerce.number().int().min(1).max(500).default(100) }).parse(request.query);
     const result = await pool.query(
       `SELECT id, client_event_id AS "clientEventId", entity_type AS "entityType",
@@ -2563,7 +2961,7 @@ export async function registerRoutes(app: FastifyInstance) {
   });
 
   app.post('/api/v1/sync/push', async (request) => {
-    const user = await requireUser(request);
+    const user = await requireUser(request, 'sync:write');
     const input = z.object({
       events: z.array(z.object({
         clientEventId: z.string().min(8).max(200),
@@ -2592,21 +2990,25 @@ export async function registerRoutes(app: FastifyInstance) {
         try {
           if (event.operation === 'create') {
             const itemInput = itemSchema.parse(event.payload);
+            const policy = await getPrivacyPolicy(user.id);
+            const privacyClass = normalizePrivacyClass(itemInput.privacyClass, policy.defaultPrivacyClass);
             const source = normalizedSource(itemInput.sourceUrl);
-            const embedding = `[${createLocalEmbedding(`${itemInput.title}\n${itemInput.body}`).join(',')}]`;
+            const embedding = await embeddingForItem(user.id, itemInput.title, itemInput.body);
             const created = await client.query(
               `INSERT INTO knowledge_items
                 (owner_id, title, body, type, content_format, source_url, normalized_url, source_domain,
                  source_title, source_author, source_published_at, source_metadata, capture_method,
-                 content_hash, embedding, capture_status, index_status)
+                 content_hash, embedding, embedding_model, embedding_version, embedding_dimensions,
+                 privacy_class, capture_status, index_status)
                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13,
-                       $14, $15::vector, 'captured', 'indexed')
+                       $14, $15::vector, $16, $17, $18, $19, 'captured', 'indexed')
                RETURNING id`,
               [user.id, itemInput.title, itemInput.body, itemInput.type, itemInput.contentFormat,
                source.sourceUrl, source.normalizedUrl, source.sourceDomain,
                itemInput.sourceTitle ?? null, itemInput.sourceAuthor ?? null, itemInput.sourcePublishedAt ?? null,
                JSON.stringify(itemInput.sourceMetadata), itemInput.captureMethod,
-               contentHash(itemInput.title, itemInput.body, itemInput.sourceUrl), embedding]
+               contentHash(itemInput.title, itemInput.body, itemInput.sourceUrl), embedding.vector,
+               embedding.model, embedding.version, embedding.dimensions, privacyClass]
             );
             await client.query(
               `INSERT INTO item_revisions (item_id, owner_id, title, body, revision_number)
@@ -2619,11 +3021,17 @@ export async function registerRoutes(app: FastifyInstance) {
             if (!existing) throw new AppError('item_not_found', 'Content was not found', 404);
             const nextTitle = patch.title ?? existing.title;
             const nextBody = patch.body ?? existing.body;
+            const nextPrivacyClass = normalizePrivacyClass(patch.privacyClass, existing.privacyClass as PrivacyClass);
+            const embedding = await embeddingForItem(user.id, nextTitle, nextBody);
             await client.query(
-              `UPDATE knowledge_items SET title = $1, body = $2, is_favorite = $3, status = $4, embedding = $5::vector
-               WHERE id = $6 AND owner_id = $7`,
+              `UPDATE knowledge_items
+               SET title = $1, body = $2, is_favorite = $3, status = $4, embedding = $5::vector,
+                   embedding_model = $6, embedding_version = $7, embedding_dimensions = $8,
+                   privacy_class = $9
+               WHERE id = $10 AND owner_id = $11`,
               [nextTitle, nextBody, patch.isFavorite ?? existing.isFavorite, patch.status ?? existing.status,
-               `[${createLocalEmbedding(`${nextTitle}\n${nextBody}`).join(',')}]`, event.entityId, user.id]
+               embedding.vector, embedding.model, embedding.version, embedding.dimensions,
+               nextPrivacyClass, event.entityId, user.id]
             );
           } else if (event.operation === 'delete' && event.entityId) {
             await client.query(
@@ -2652,11 +3060,12 @@ export async function registerRoutes(app: FastifyInstance) {
   });
 
   app.get('/api/v1/export', async (request, reply) => {
-    const user = await requireUser(request);
+    const user = await requireUser(request, 'items:read');
     const format = z.enum(['json', 'markdown', 'zip']).parse((request.query as { format?: string }).format ?? 'json');
     const result = await pool.query(
       `SELECT i.id, i.title, i.body, i.type, i.content_format AS "contentFormat",
               i.source_url AS "sourceUrl", i.status, i.is_favorite AS "isFavorite",
+              i.privacy_class AS "privacyClass",
               i.created_at AS "createdAt", i.updated_at AS "updatedAt",
               COALESCE((SELECT json_agg(t.name ORDER BY t.name) FROM item_tags it JOIN tags t ON t.id = it.tag_id WHERE it.item_id = i.id), '[]') AS tags,
               COALESCE((SELECT json_agg(c.name ORDER BY c.name) FROM collection_items ci JOIN collections c ON c.id = ci.collection_id WHERE ci.item_id = i.id), '[]') AS collections
@@ -2684,7 +3093,7 @@ export async function registerRoutes(app: FastifyInstance) {
   });
 
   app.post('/api/v1/import', async (request, reply) => {
-    const user = await requireUser(request);
+    const user = await requireUser(request, 'items:write');
     let format = 'json';
     let content = '';
     let binaryContent: Buffer | null = null;
@@ -2700,7 +3109,7 @@ export async function registerRoutes(app: FastifyInstance) {
       content = typeof body.content === 'string' ? body.content : JSON.stringify(body.items ?? body);
     }
 
-    let imported: Array<{ title?: string; body: string; type?: string; contentFormat?: string; sourceUrl?: string }> = [];
+    let imported: Array<{ title?: string; body: string; type?: string; contentFormat?: string; sourceUrl?: string; privacyClass?: PrivacyClass }> = [];
     if (format === 'zip') {
       const bytes = binaryContent ?? Buffer.from(content, 'base64');
       const files = unzipSync(bytes);
@@ -2727,19 +3136,24 @@ export async function registerRoutes(app: FastifyInstance) {
           body: raw.body ?? '',
           type: raw.type ?? 'note',
           contentFormat: raw.contentFormat ?? (format === 'markdown' ? 'markdown' : 'plain'),
-          sourceUrl: raw.sourceUrl
+          sourceUrl: raw.sourceUrl,
+          privacyClass: raw.privacyClass
         });
+        const policy = await getPrivacyPolicy(user.id);
+        const privacyClass = normalizePrivacyClass(input.privacyClass, policy.defaultPrivacyClass);
         const source = normalizedSource(input.sourceUrl);
+        const embedding = await embeddingForItem(user.id, input.title, input.body);
         const created = await client.query(
           `INSERT INTO knowledge_items
             (owner_id, title, body, type, content_format, source_url, normalized_url, source_domain,
-             content_hash, embedding, capture_status, index_status)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::vector, 'captured', 'indexed')
+             content_hash, embedding, embedding_model, embedding_version, embedding_dimensions,
+             privacy_class, capture_status, index_status)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::vector, $11, $12, $13, $14, 'captured', 'indexed')
            RETURNING id`,
           [user.id, input.title, input.body, input.type, input.contentFormat,
            source.sourceUrl, source.normalizedUrl, source.sourceDomain,
            contentHash(input.title, input.body, input.sourceUrl),
-           `[${createLocalEmbedding(`${input.title}\n${input.body}`).join(',')}]`]
+           embedding.vector, embedding.model, embedding.version, embedding.dimensions, privacyClass]
         );
         await client.query(
           `INSERT INTO item_revisions (item_id, owner_id, title, body, revision_number)

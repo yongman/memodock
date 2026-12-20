@@ -14,6 +14,7 @@ type Item = {
   contentFormat?: string;
   sourceUrl?: string | null;
   sourceDomain?: string | null;
+  privacyClass?: 'standard' | 'sensitive' | 'local_only';
   status: 'inbox' | 'archived' | 'deleted';
   isFavorite: boolean;
   indexStatus?: string;
@@ -34,7 +35,22 @@ type Item = {
   collections?: Collection[];
 };
 type Citation = { id: string; itemId: string; title: string; excerpt: string; sourceUrl?: string | null; locator?: { position?: number } };
-type Message = { id: string; role: 'user' | 'assistant'; content: string; createdAt: string; citations?: Citation[] };
+type Message = {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  createdAt: string;
+  citations?: Citation[];
+  processingMetadata?: {
+    channel?: string;
+    provider?: string;
+    model?: string | null;
+    embeddingModel?: string;
+    embeddingVersion?: string;
+    scope?: string;
+    excludedCount?: number;
+  };
+};
 type Revision = { id: string; revisionNumber: number; title: string; body: string; createdAt: string };
 type ItemDetails = {
   item: Item;
@@ -151,7 +167,7 @@ function AuthPanel({ onLogin }: { onLogin: (user: User) => void }) {
       <form onSubmit={submit}>
         {mode === 'register' && <label>显示名称<input autoComplete="name" value={displayName} onChange={(event) => setDisplayName(event.target.value)} placeholder="Ray" /></label>}
         <label>邮箱<input required autoComplete="email" type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@example.com" /></label>
-        <label>密码<input required minLength={8} autoComplete={mode === 'login' ? 'current-password' : 'new-password'} type="password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="至少 8 位" /></label>
+        <label>密码<input required minLength={12} autoComplete={mode === 'login' ? 'current-password' : 'new-password'} type="password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="至少 12 位" /></label>
         {error && <p className="error">{error}</p>}
         <button type="submit">{mode === 'login' ? '登录 MemoDock' : '创建账户'}</button>
       </form>
@@ -214,13 +230,14 @@ function Composer({ onSaved, onStatus }: { onSaved: () => void; onStatus: (messa
   const [type, setType] = useState<Item['type']>('note');
   const [format, setFormat] = useState('plain');
   const [sourceUrl, setSourceUrl] = useState('');
+  const [privacyClass, setPrivacyClass] = useState<Item['privacyClass']>('standard');
   const [file, setFile] = useState<File | null>(null);
   const [saving, setSaving] = useState(false);
 
   const save = async (event: FormEvent) => {
     event.preventDefault();
     if (!body.trim() && !file) return;
-    const payload = { title, body, type: file ? (file.type.startsWith('image/') ? 'image' : 'file') : type, contentFormat: format, ...(sourceUrl ? { sourceUrl } : {}) };
+    const payload = { title, body, type: file ? (file.type.startsWith('image/') ? 'image' : 'file') : type, contentFormat: format, privacyClass, ...(sourceUrl ? { sourceUrl } : {}) };
     setSaving(true);
     onStatus('正在保存…');
     try {
@@ -264,6 +281,7 @@ function Composer({ onSaved, onStatus }: { onSaved: () => void; onStatus: (messa
       <div className="composer-tools">
         <select value={type} onChange={(event) => setType(event.target.value as Item['type'])}><option value="note">文字笔记</option><option value="link">链接</option><option value="clip">剪藏</option></select>
         <select value={format} onChange={(event) => setFormat(event.target.value)}><option value="plain">纯文本</option><option value="markdown">Markdown</option><option value="code">代码</option></select>
+        <select value={privacyClass} onChange={(event) => setPrivacyClass(event.target.value as Item['privacyClass'])}><option value="standard">可按策略处理</option><option value="sensitive">敏感内容</option><option value="local_only">仅本机处理</option></select>
         <input value={sourceUrl} onChange={(event) => setSourceUrl(event.target.value)} placeholder="来源 URL（可选）" type="url" />
         <label className="file-button">附件<input type="file" onChange={(event) => setFile(event.target.files?.[0] ?? null)} /></label>
       </div>
@@ -298,6 +316,7 @@ function ItemDetail({ itemId, onClose, onOpen, onChanged, onStatus }: { itemId: 
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
   const [format, setFormat] = useState('plain');
+  const [privacyClass, setPrivacyClass] = useState<Item['privacyClass']>('standard');
   const [saving, setSaving] = useState(false);
   const loadDetails = async () => {
     try {
@@ -318,6 +337,7 @@ function ItemDetail({ itemId, onClose, onOpen, onChanged, onStatus }: { itemId: 
       setTitle(data.item.title);
       setBody(data.item.body);
       setFormat(data.item.contentFormat ?? 'plain');
+      setPrivacyClass(data.item.privacyClass ?? 'standard');
     } catch (error) {
       onStatus(error instanceof Error ? error.message : '读取失败');
     }
@@ -328,7 +348,7 @@ function ItemDetail({ itemId, onClose, onOpen, onChanged, onStatus }: { itemId: 
   const save = async () => {
     setSaving(true);
     try {
-      await request(`/api/v1/items/${itemId}`, { method: 'PATCH', body: JSON.stringify({ title, body, contentFormat: format }) });
+      await request(`/api/v1/items/${itemId}`, { method: 'PATCH', body: JSON.stringify({ title, body, contentFormat: format, privacyClass }) });
       await request(`/api/v1/items/${itemId}/tags`, { method: 'PUT', body: JSON.stringify({ tagIds: selectedTags }) });
       await request(`/api/v1/items/${itemId}/collections`, { method: 'PUT', body: JSON.stringify({ collectionIds: selectedCollections }) });
       onStatus('已保存新版本');
@@ -399,6 +419,7 @@ function ItemDetail({ itemId, onClose, onOpen, onChanged, onStatus }: { itemId: 
     <div className="detail-actions"><button className="secondary-button" onClick={() => request(`/api/v1/items/${itemId}/favorite`, { method: 'POST', body: JSON.stringify({ value: !item.isFavorite }) }).then(onChanged)}>{item.isFavorite ? '已收藏' : '收藏'}</button><button className="secondary-button" onClick={() => request(`/api/v1/items/${itemId}/archive`, { method: 'POST', body: JSON.stringify({ archived: item.status !== 'archived' }) }).then(onChanged)}>{item.status === 'archived' ? '移出归档' : '归档'}</button><button className="danger-button" onClick={remove}>删除</button></div>
     <label>标题<input value={title} onChange={(event) => setTitle(event.target.value)} /></label>
     <label>格式<select value={format} onChange={(event) => setFormat(event.target.value)}><option value="plain">纯文本</option><option value="markdown">Markdown</option><option value="code">代码</option></select></label>
+    <label>处理范围<select value={privacyClass} onChange={(event) => setPrivacyClass(event.target.value as Item['privacyClass'])}><option value="standard">可按策略处理</option><option value="sensitive">敏感内容</option><option value="local_only">仅本机处理</option></select></label>
     <label>正文<textarea className="detail-editor" value={body} onChange={(event) => setBody(event.target.value)} /></label>
     <div className="detail-organizers">
       <div><div className="section-label">标签</div><div className="check-list">{allTags.length ? allTags.map((tag) => <label className="check-row" key={tag.id}><input type="checkbox" checked={selectedTags.includes(tag.id)} onChange={(event) => setSelectedTags((current) => event.target.checked ? [...current, tag.id] : current.filter((id) => id !== tag.id))} />#{tag.name}</label>) : <small className="muted">先在标签页面创建标签</small>}</div></div>
@@ -733,21 +754,45 @@ function AiPage({ onOpen, onStatus }: { onOpen: (id: string) => void; onStatus: 
     }
   };
   return <div className="page-body ai-page">
-    <div className="page-heading"><div><p className="eyebrow">AI / GROUNDED ANSWERS</p><h1>问问你的知识库</h1><p className="muted">回答只使用当前范围内的证据，引用可以跳回原文。</p></div><span className="provider-chip">本地证据模式</span></div>
+    <div className="page-heading"><div><p className="eyebrow">AI / GROUNDED ANSWERS</p><h1>问问你的知识库</h1><p className="muted">回答只使用当前范围内的证据，引用可以跳回原文。</p></div><span className="provider-chip">{messages.at(-1)?.processingMetadata?.provider ?? '本地证据模式'}</span></div>
     <section className="chat-card">
-      <div className="chat-messages">{messages.length === 0 && <div className="chat-empty"><span>✧</span><strong>从一个具体问题开始</strong><p>例如“我记录过哪些关于项目初始化的决定？”</p></div>}{messages.map((message) => <div className={`message ${message.role}`} key={message.id}><div className="message-role">{message.role === 'user' ? '你' : 'MemoDock AI'}</div><div className="message-content">{message.content}</div>{message.citations?.length ? <div className="citation-list">{message.citations.map((citation, index) => <button className="citation" key={citation.id} onClick={() => onOpen(citation.itemId)}><span>[{index + 1}]</span><div><strong>{citation.title}</strong><small>{citation.excerpt.slice(0, 130)}…</small></div></button>)}</div> : null}</div>)}</div>
+      <div className="chat-messages">{messages.length === 0 && <div className="chat-empty"><span>✧</span><strong>从一个具体问题开始</strong><p>例如“我记录过哪些关于项目初始化的决定？”</p></div>}{messages.map((message) => <div className={`message ${message.role}`} key={message.id}><div className="message-role">{message.role === 'user' ? '你' : 'MemoDock AI'}</div><div className="message-content">{message.content}</div>{message.role === 'assistant' && message.processingMetadata && <small className="processing-note">通道 {message.processingMetadata.channel} · 模型 {message.processingMetadata.model ?? 'local-evidence-v1'} · 范围 {message.processingMetadata.scope}{message.processingMetadata.excludedCount ? ` · 已排除 ${message.processingMetadata.excludedCount} 条` : ''}</small>}{message.citations?.length ? <div className="citation-list">{message.citations.map((citation, index) => <button className="citation" key={citation.id} onClick={() => onOpen(citation.itemId)}><span>[{index + 1}]</span><div><strong>{citation.title}</strong><small>{citation.excerpt.slice(0, 130)}…</small></div></button>)}</div> : null}</div>)}</div>
       <form className="chat-input" onSubmit={ask}><textarea value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="向你的知识库提问…" rows={2} /><button type="submit" disabled={asking}>{asking ? '检索中…' : '提问 ↗'}</button></form>
       <p className="chat-note">网页和附件被当作不可信证据处理。证据不足时会明确拒答。</p>
     </section>
   </div>;
 }
 
-function SettingsPage({ onStatus }: { onStatus: (message: string) => void }) {
+type PrivacyPolicy = {
+  cloudAllowed: boolean;
+  localFirst: boolean;
+  cloudContentScope: 'all' | 'standard_only';
+  defaultPrivacyClass: 'standard' | 'sensitive' | 'local_only';
+};
+
+function SettingsPage({ user, onStatus, onDeleted }: { user: User; onStatus: (message: string) => void; onDeleted: () => void }) {
   const [provider, setProvider] = useState('none');
   const [baseUrl, setBaseUrl] = useState('');
   const [model, setModel] = useState('');
   const [apiKey, setApiKey] = useState('');
+  const [policy, setPolicy] = useState<PrivacyPolicy>({
+    cloudAllowed: true,
+    localFirst: true,
+    cloudContentScope: 'standard_only',
+    defaultPrivacyClass: 'standard'
+  });
+  const [apiTokens, setApiTokens] = useState<Array<{ id: string; name: string; tokenPrefix: string; scopes: string[] }>>([]);
+  const [tokenName, setTokenName] = useState('');
+  const [newToken, setNewToken] = useState('');
   const [importFile, setImportFile] = useState<File | null>(null);
+  useEffect(() => {
+    Promise.all([request('/api/v1/settings/privacy'), request('/api/v1/settings/api-tokens')])
+      .then(([privacyData, tokenData]) => {
+        setPolicy(privacyData.policy);
+        setApiTokens(tokenData.apiTokens);
+      })
+      .catch((error) => onStatus(error instanceof Error ? error.message : '设置读取失败'));
+  }, []);
   const save = async (event: FormEvent) => {
     event.preventDefault();
     try {
@@ -756,6 +801,43 @@ function SettingsPage({ onStatus }: { onStatus: (message: string) => void }) {
       onStatus('模型设置已保存，密钥只提交到服务端');
     } catch (error) {
       onStatus(error instanceof Error ? error.message : '保存失败');
+    }
+  };
+  const savePrivacy = async (event: FormEvent) => {
+    event.preventDefault();
+    try {
+      const data = await request('/api/v1/settings/privacy', { method: 'PUT', body: JSON.stringify(policy) });
+      setPolicy(data.policy);
+      onStatus('隐私策略已保存');
+    } catch (error) {
+      onStatus(error instanceof Error ? error.message : '保存失败');
+    }
+  };
+  const createToken = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!tokenName.trim()) return;
+    try {
+      const data = await request('/api/v1/settings/api-tokens', {
+        method: 'POST',
+        body: JSON.stringify({ name: tokenName, scopes: ['items:read', 'items:write', 'search:read', 'sync:read', 'sync:write'] })
+      });
+      setApiTokens((current) => [data.apiToken, ...current]);
+      setNewToken(data.token);
+      setTokenName('');
+      onStatus('Token 已创建，请立即复制。之后服务端不会再次显示完整 Token');
+    } catch (error) {
+      onStatus(error instanceof Error ? error.message : 'Token 创建失败');
+    }
+  };
+  const deleteAccount = async () => {
+    if (!window.confirm('删除账户会级联清理内容、附件、索引、会话、Token 和分享。确定继续吗？')) return;
+    const password = window.prompt('输入当前密码确认删除');
+    if (!password) return;
+    try {
+      await request('/api/v1/auth/account', { method: 'DELETE', body: JSON.stringify({ password, confirmEmail: user.email }) });
+      onDeleted();
+    } catch (error) {
+      onStatus(error instanceof Error ? error.message : '账户删除失败');
     }
   };
   const importData = async () => {
@@ -772,13 +854,16 @@ function SettingsPage({ onStatus }: { onStatus: (message: string) => void }) {
   return <div className="page-body">
     <div className="page-heading"><div><p className="eyebrow">SETTINGS / CONTROL</p><h1>设置</h1><p className="muted">管理模型通道、数据导入导出和本地同步。</p></div></div>
     <div className="settings-grid">
-      <section className="settings-card"><div className="section-label">AI Provider</div><p className="muted small-copy">默认使用本地证据摘要。配置后，API Key 仍由服务端保存和调用。</p><form onSubmit={save}><label>Provider<select value={provider} onChange={(event) => setProvider(event.target.value)}><option value="none">无 AI / 本地证据模式</option><option value="openai-compatible">OpenAI-compatible</option><option value="anthropic">Anthropic</option><option value="ollama">Ollama</option></select></label><label>Endpoint<input value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} placeholder="https://api.example.com" /></label><label>模型<input value={model} onChange={(event) => setModel(event.target.value)} placeholder="模型名称" /></label><label>API Key<input value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder="留空则保留已有密钥" type="password" /></label><button className="primary-button" type="submit">保存 Provider</button></form></section>
-      <section className="settings-card"><div className="section-label">数据迁移</div><p className="muted small-copy">导出包含当前账户的全部未删除内容、标签和集合。</p><div className="export-actions"><a className="secondary-button" href={`${apiBase}/api/v1/export?format=json`}>导出 JSON</a><a className="secondary-button" href={`${apiBase}/api/v1/export?format=markdown`}>导出 Markdown</a><a className="secondary-button" href={`${apiBase}/api/v1/export?format=zip`}>导出 ZIP</a></div><label className="import-drop">导入 JSON / Markdown / ZIP<input type="file" accept=".json,.md,.markdown,.zip" onChange={(event) => setImportFile(event.target.files?.[0] ?? null)} /></label>{importFile && <button className="primary-button" onClick={importData}>导入 {importFile.name}</button>}</section>
+      <section className="settings-card"><div className="section-label">AI Provider</div><p className="muted small-copy">API Key 只提交到服务端并以加密密文存储。Provider 通过统一接口提供 chat、embedding、reranker、OCR 和 transcribe 能力。</p><form onSubmit={save}><label>Provider<select value={provider} onChange={(event) => setProvider(event.target.value)}><option value="none">无 AI / 本地证据模式</option><option value="openai-compatible">OpenAI-compatible</option><option value="anthropic">Anthropic</option><option value="ollama">Ollama</option><option value="custom">自定义 OpenAI-compatible</option></select></label><label>Endpoint<input value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} placeholder="https://api.example.com" /></label><label>模型<input value={model} onChange={(event) => setModel(event.target.value)} placeholder="模型名称" /></label><label>API Key<input value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder="留空则保留已有密钥" type="password" /></label><button className="primary-button" type="submit">保存 Provider</button></form></section>
+      <section className="settings-card"><div className="section-label">隐私处理范围</div><p className="muted small-copy">这些设置会随每次 AI 回答返回实际通道、模型和范围。标记为仅本机处理的内容不会发送到云端。</p><form onSubmit={savePrivacy}><label className="check-row"><input type="checkbox" checked={policy.cloudAllowed} onChange={(event) => setPolicy({ ...policy, cloudAllowed: event.target.checked })} />允许云端模型处理符合策略的内容</label><label className="check-row"><input type="checkbox" checked={policy.localFirst} onChange={(event) => setPolicy({ ...policy, localFirst: event.target.checked })} />优先使用本地模型或本地证据模式</label><label>敏感内容<select value={policy.cloudContentScope} onChange={(event) => setPolicy({ ...policy, cloudContentScope: event.target.value as PrivacyPolicy['cloudContentScope'] })}><option value="standard_only">仅标准内容可以离开本机</option><option value="all">敏感内容也允许云端处理</option></select></label><label>新内容默认范围<select value={policy.defaultPrivacyClass} onChange={(event) => setPolicy({ ...policy, defaultPrivacyClass: event.target.value as PrivacyPolicy['defaultPrivacyClass'] })}><option value="standard">按策略处理</option><option value="sensitive">敏感内容</option><option value="local_only">仅本机处理</option></select></label><button className="primary-button" type="submit">保存隐私策略</button></form></section>
+      <section className="settings-card"><div className="section-label">开放 API Token</div><p className="muted small-copy">Token 只在创建时显示一次。通过 Bearer Token 调用现有 `/api/v1/items`、`/api/v1/search` 和同步接口，并受 scopes 限制。</p><form onSubmit={createToken}><label>Token 名称<input value={tokenName} onChange={(event) => setTokenName(event.target.value)} placeholder="我的自动化" /></label><button className="primary-button" type="submit">创建 Token</button></form>{newToken && <div className="token-value">{newToken}</div>}<div className="token-list">{apiTokens.map((token) => <div className="token-row" key={token.id}><span>{token.name} · {token.tokenPrefix}</span><button className="danger-button" onClick={async () => { await request(`/api/v1/settings/api-tokens/${token.id}`, { method: 'DELETE' }); setApiTokens((current) => current.filter((item) => item.id !== token.id)); }}>撤销</button></div>)}</div></section>
+      <section className="settings-card"><div className="section-label">数据迁移</div><p className="muted small-copy">导出包含当前账户的全部未删除内容、标签和集合。ZIP 可作为备份，导入路径可恢复备份数据。</p><div className="export-actions"><a className="secondary-button" href={`${apiBase}/api/v1/export?format=json`}>导出 JSON</a><a className="secondary-button" href={`${apiBase}/api/v1/export?format=markdown`}>导出 Markdown</a><a className="secondary-button" href={`${apiBase}/api/v1/account/backup?format=zip`}>下载备份 ZIP</a></div><label className="import-drop">导入 JSON / Markdown / ZIP<input type="file" accept=".json,.md,.markdown,.zip" onChange={(event) => setImportFile(event.target.files?.[0] ?? null)} /></label>{importFile && <button className="primary-button" onClick={importData}>导入 {importFile.name}</button>}</section>
+      <section className="settings-card danger-card"><div className="section-label">账号删除</div><p className="muted small-copy">删除会清理账户下的内容、附件、全文和向量索引、会话、Provider 密钥、开放 Token 与分享记录。</p><button className="danger-button" onClick={deleteAccount}>删除我的账户</button></section>
     </div>
   </div>;
 }
 
-function App({ user, onLogout }: { user: User; onLogout: () => void }) {
+function App({ user, onLogout, onAccountDeleted }: { user: User; onLogout: () => void; onAccountDeleted: () => void }) {
   const [active, setActive] = useState<View>('inbox');
   const [items, setItems] = useState<Item[]>(cachedItems());
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -820,7 +905,7 @@ function App({ user, onLogout }: { user: User; onLogout: () => void }) {
     if (active === 'review') return <ReviewPage onOpen={setSelectedId} onStatus={setStatus} />;
     if (active === 'evaluations') return <EvaluationsPage onStatus={setStatus} />;
     if (active === 'ai') return <AiPage onOpen={setSelectedId} onStatus={setStatus} />;
-    if (active === 'settings') return <SettingsPage onStatus={setStatus} />;
+    if (active === 'settings') return <SettingsPage user={user} onStatus={setStatus} onDeleted={onAccountDeleted} />;
     const titles: Record<string, [string, string]> = {
       inbox: ['你好，' + user.displayName, '快速记录会先落地到 Inbox，随后可以搜索、收藏和整理。'],
       all: ['全部内容', '所有未删除的内容都会在这里汇总。'],
@@ -838,15 +923,34 @@ function App({ user, onLogout }: { user: User; onLogout: () => void }) {
   </div>;
 }
 
+function PublicSharePage({ token }: { token: string }) {
+  const [share, setShare] = useState<{ title: string; body: string; sourceUrl?: string | null; sourceDomain?: string | null; createdAt: string } | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    request(`/api/v1/public/shares/${token}`)
+      .then((data) => setShare(data.share))
+      .catch((reason) => setError(reason instanceof Error ? reason.message : '分享已失效'));
+  }, [token]);
+  if (error) return <main className="auth-shell"><section className="auth-card"><div className="logo-lockup"><span className="brand-mark">M</span><span>MemoDock</span></div><h1>分享不可用</h1><p className="muted">{error}</p></section></main>;
+  if (!share) return <div className="loading">正在读取公开内容…</div>;
+  return <main className="share-shell"><article className="share-card"><div className="logo-lockup"><span className="brand-mark">M</span><span>MemoDock</span></div><p className="eyebrow">PUBLIC SHARE · READ ONLY</p><h1>{share.title || '未命名笔记'}</h1><p className="share-meta">{share.sourceDomain ?? 'MemoDock'} · {new Date(share.createdAt).toLocaleString('zh-CN')}</p><div className="share-body">{share.body}</div>{share.sourceUrl && <a className="source-link" href={share.sourceUrl} target="_blank" rel="noreferrer">打开来源 ↗</a>}</article></main>;
+}
+
 function Root() {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
+  const shareToken = location.pathname.match(/^\/share\/(mds_[a-f0-9]{64})$/)?.[1];
   useEffect(() => {
+    if (shareToken) {
+      setLoading(false);
+      return;
+    }
     request('/api/v1/auth/me').then((data) => setUser(data.user)).catch(() => undefined).finally(() => setLoading(false));
     if ('serviceWorker' in navigator) void navigator.serviceWorker.register('/sw.js');
-  }, []);
+  }, [shareToken]);
+  if (shareToken) return <PublicSharePage token={shareToken} />;
   if (loading) return <div className="loading">正在连接 MemoDock…</div>;
-  return user ? <App user={user} onLogout={async () => { await request('/api/v1/auth/logout', { method: 'POST' }); setUser(null); }} /> : <AuthPanel onLogin={setUser} />;
+  return user ? <App user={user} onLogout={async () => { await request('/api/v1/auth/logout', { method: 'POST' }); setUser(null); }} onAccountDeleted={() => setUser(null)} /> : <AuthPanel onLogin={setUser} />;
 }
 
 createRoot(document.getElementById('root')!).render(<Root />);

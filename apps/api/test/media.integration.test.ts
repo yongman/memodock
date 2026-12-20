@@ -12,7 +12,7 @@ test('site templates, reader state, snapshot history and media processing work t
     const register = await app.inject({
       method: 'POST',
       url: '/api/v1/auth/register',
-      payload: { email, password: 'password123', displayName: 'Media' }
+      payload: { email, password: 'password12345', displayName: 'Media' }
     });
     assert.equal(register.statusCode, 201);
     const cookieHeader = register.headers['set-cookie'];
@@ -22,11 +22,7 @@ test('site templates, reader state, snapshot history and media processing work t
       : cookieHeader.split(';')[0];
     const csrfToken = register.json().csrfToken;
     assert.ok(csrfToken);
-    const writeHeaders = (extra: Record<string, string> = {}) => ({
-      ...extra,
-      cookie,
-      'x-csrf-token': csrfToken
-    });
+    const writeHeaders = { cookie, 'x-csrf-token': csrfToken };
 
     const boundary = `----memodock-${randomUUID()}`;
     const voiceBody = Buffer.from([
@@ -40,7 +36,7 @@ test('site templates, reader state, snapshot history and media processing work t
     const voice = await app.inject({
       method: 'POST',
       url: '/api/v1/voice/capture',
-      headers: writeHeaders({ 'content-type': `multipart/form-data; boundary=${boundary}` }),
+      headers: { ...writeHeaders, 'content-type': `multipart/form-data; boundary=${boundary}` },
       payload: voiceBody
     });
     assert.equal(voice.statusCode, 201);
@@ -51,7 +47,7 @@ test('site templates, reader state, snapshot history and media processing work t
     const template = await app.inject({
       method: 'POST',
       url: '/api/v1/site-templates',
-      headers: writeHeaders(),
+      headers: writeHeaders,
       payload: {
         name: 'News',
         domainPattern: 'news.example.com',
@@ -68,7 +64,7 @@ test('site templates, reader state, snapshot history and media processing work t
     const preview = await app.inject({
       method: 'POST',
       url: '/api/v1/site-templates/preview',
-      headers: writeHeaders(),
+      headers: writeHeaders,
       payload: {
         domain: 'news.example.com',
         html: '<h1>模板标题</h1><meta name="author" content="作者">',
@@ -83,7 +79,7 @@ test('site templates, reader state, snapshot history and media processing work t
     const created = await app.inject({
       method: 'POST',
       url: '/api/v1/items',
-      headers: writeHeaders(),
+      headers: writeHeaders,
       payload: {
         title: '阅读测试',
         body: '原始正文',
@@ -97,7 +93,7 @@ test('site templates, reader state, snapshot history and media processing work t
     const reader = await app.inject({
       method: 'POST',
       url: `/api/v1/items/${itemId}/reader`,
-      headers: writeHeaders(),
+      headers: writeHeaders,
       payload: { status: 'reading', progress: 0.35, settings: { fontSize: 19, dark: true } }
     });
     assert.equal(reader.statusCode, 200);
@@ -107,7 +103,7 @@ test('site templates, reader state, snapshot history and media processing work t
     const firstSnapshot = await app.inject({
       method: 'POST',
       url: `/api/v1/items/${itemId}/snapshot`,
-      headers: writeHeaders(),
+      headers: writeHeaders,
       payload: { content: '<article>版本一</article>', sourceUrl: 'https://news.example.com/article' }
     });
     assert.equal(firstSnapshot.statusCode, 201);
@@ -116,7 +112,7 @@ test('site templates, reader state, snapshot history and media processing work t
     const repeatedSnapshot = await app.inject({
       method: 'POST',
       url: `/api/v1/items/${itemId}/snapshot`,
-      headers: writeHeaders(),
+      headers: writeHeaders,
       payload: { content: '<article>版本一</article>', sourceUrl: 'https://news.example.com/article' }
     });
     assert.equal(repeatedSnapshot.statusCode, 200);
@@ -125,7 +121,7 @@ test('site templates, reader state, snapshot history and media processing work t
     const secondSnapshot = await app.inject({
       method: 'POST',
       url: `/api/v1/items/${itemId}/snapshot`,
-      headers: writeHeaders(),
+      headers: writeHeaders,
       payload: { content: '<article>版本二</article>', sourceUrl: 'https://news.example.com/article' }
     });
     assert.equal(secondSnapshot.statusCode, 201);
@@ -142,7 +138,7 @@ test('site templates, reader state, snapshot history and media processing work t
     const processed = await app.inject({
       method: 'POST',
       url: `/api/v1/items/${itemId}/media/process`,
-      headers: writeHeaders({ 'idempotency-key': 'pdf-process-1' }),
+      headers: { ...writeHeaders, 'idempotency-key': 'pdf-process-1' },
       payload: {
         kind: 'pdf',
         pages: ['第一页', '第二页'],
@@ -157,7 +153,7 @@ test('site templates, reader state, snapshot history and media processing work t
     const repeatedProcess = await app.inject({
       method: 'POST',
       url: `/api/v1/items/${itemId}/media/process`,
-      headers: writeHeaders({ 'idempotency-key': 'pdf-process-1' }),
+      headers: { ...writeHeaders, 'idempotency-key': 'pdf-process-1' },
       payload: {
         kind: 'pdf',
         pages: ['第一页', '第二页'],

@@ -1,8 +1,6 @@
 import type { PoolClient } from 'pg';
-import { pool } from './db.js';
-import { config } from './config.js';
-import { AppError } from './errors.js';
-import { allowedOllamaHosts, assertProviderUrlSafe, decryptProviderKey, encryptProviderKey } from './security.js';
+import { getPrivacyPolicy, canSendToCloud, type PrivacyClass } from './privacy.js';
+import { createProvider, getProviderConfig, type ChatMessage } from './providers.js';
 
 type Evidence = {
   id: string;
@@ -12,13 +10,7 @@ type Evidence = {
   sourceTitle?: string | null;
   sourceDomain?: string | null;
   score?: number;
-};
-
-type ProviderSetting = {
-  provider: 'openai-compatible' | 'anthropic' | 'ollama' | 'none';
-  baseUrl: string | null;
-  model: string | null;
-  apiKey: string | null;
+  privacyClass?: PrivacyClass;
 };
 
 function untrustedEvidence(evidence: Evidence[]) {
@@ -53,7 +45,7 @@ function localAnswer(question: string, evidence: Evidence[]) {
   return `基于 MemoDock 当前范围内的 ${evidence.length} 条内容，和“${question}”最相关的证据如下：\n\n${summary}\n\n以上回答只引用检索到的内容。`;
 }
 
-function openAiMessages(question: string, evidence: Evidence[]) {
+function openAiMessages(question: string, evidence: Evidence[]): ChatMessage[] {
   return [
     {
       role: 'system',
@@ -72,101 +64,43 @@ function openAiMessages(question: string, evidence: Evidence[]) {
   ];
 }
 
-async function fetchProviderAnswer(setting: ProviderSetting, question: string, evidence: Evidence[]) {
-  if (!setting.model || setting.provider === 'none') return null;
-  if (setting.provider === 'anthropic' && !setting.apiKey) return null;
-  const messages = openAiMessages(question, evidence);
-
-  if (setting.provider === 'anthropic') {
-    const baseUrl = setting.baseUrl ?? 'https://api.anthropic.com';
-    await assertProviderUrlSafe(baseUrl, setting.provider);
-    const endpoint = `${baseUrl.replace(/\/$/, '')}/v1/messages`;
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-api-key': setting.apiKey ?? '',
-        'anthropic-version': '2023-06-01'
-      },
-      body: JSON.stringify({
-        model: setting.model,
-        max_tokens: 1_200,
-        system: messages[0].content,
-        messages: [{ role: 'user', content: messages[1].content }]
-      }),
-      signal: AbortSignal.timeout(30_000)
-    });
-    if (!response.ok) throw new AppError('provider_error', `AI provider returned ${response.status}`, 502);
-    const payload = await response.json() as { content?: Array<{ text?: string }> };
-    return payload.content?.map((part) => part.text ?? '').join('').trim() || null;
-  }
-
-  const defaultBaseUrl = setting.provider === 'openai-compatible' ? 'https://api.openai.com' : 'http://localhost:11434';
-  const baseUrl = (setting.baseUrl ?? defaultBaseUrl).replace(/\/$/, '');
-  await assertProviderUrlSafe(baseUrl, setting.provider, {
-    allowedPrivateHosts: setting.provider === 'ollama' ? allowedOllamaHosts() : []
-  });
-  const endpoint = `${baseUrl}/v1/chat/completions`;
-  const headers: Record<string, string> = { 'content-type': 'application/json' };
-  if (setting.apiKey) headers.authorization = `Bearer ${setting.apiKey}`;
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ model: setting.model, messages, temperature: 0.1, max_tokens: 1_200 }),
-    signal: AbortSignal.timeout(30_000)
-  });
-  if (!response.ok) throw new AppError('provider_error', `AI provider returned ${response.status}`, 502);
-  const payload = await response.json() as { choices?: Array<{ message?: { content?: string } }> };
-  return payload.choices?.[0]?.message?.content?.trim() || null;
-}
-
-async function getDefaultProvider(ownerId: string): Promise<ProviderSetting> {
-  const result = await pool.query<{
-    id: string;
-    provider: ProviderSetting['provider'];
-    baseUrl: string | null;
-    model: string | null;
-    encryptedApiKey: string | null;
-  }>(
-    `SELECT id, provider, base_url AS "baseUrl", model, encrypted_api_key AS "encryptedApiKey"
-     FROM provider_settings
-     WHERE owner_id = $1
-     ORDER BY is_default DESC, updated_at DESC
-     LIMIT 1`,
-    [ownerId]
-  );
-  const row = result.rows[0];
-  let apiKey = row ? row.encryptedApiKey : config.AI_API_KEY || null;
-  if (row?.encryptedApiKey) {
-    if (row.encryptedApiKey.startsWith('v1:')) {
-      apiKey = decryptProviderKey(row.encryptedApiKey);
-    } else {
-      // Migrate keys written by the pre-encryption release on first use.
-      const migrated = encryptProviderKey(row.encryptedApiKey);
-      await pool.query(
-        'UPDATE provider_settings SET encrypted_api_key = $1 WHERE id = $2 AND encrypted_api_key = $3',
-        [migrated, row.id, row.encryptedApiKey]
-      );
-      apiKey = row.encryptedApiKey;
-    }
-  }
-  return {
-    // An explicit per-user setting (including 'none') overrides server defaults.
-    provider: row ? row.provider : config.AI_PROVIDER,
-    baseUrl: row ? row.baseUrl : config.AI_BASE_URL || null,
-    model: row ? row.model : config.AI_MODEL || null,
-    apiKey
-  };
-}
-
 export async function answerWithEvidence(ownerId: string, question: string, evidence: Evidence[]) {
-  const setting = await getDefaultProvider(ownerId);
+  const [setting, policy] = await Promise.all([getProviderConfig(ownerId), getPrivacyPolicy(ownerId)]);
+  const cloudEvidence = evidence.filter((item) => canSendToCloud(policy, item.privacyClass ?? 'standard'));
+  const useCloud = !policy.localFirst
+    && setting.provider !== 'none'
+    && Boolean(setting.chatModel)
+    && cloudEvidence.length > 0;
+  const selectedEvidence = useCloud ? cloudEvidence : evidence;
+  const processing = {
+    channel: useCloud ? 'cloud' : 'local',
+    provider: useCloud ? setting.provider : 'local',
+    model: useCloud ? setting.chatModel : 'local-evidence-v1',
+    embeddingModel: setting.embeddingModel,
+    embeddingVersion: setting.embeddingVersion,
+    scope: useCloud ? 'policy-allowed-content' : 'all-matching-content',
+    excludedCount: evidence.length - selectedEvidence.length,
+    cloudAllowed: policy.cloudAllowed,
+    localFirst: policy.localFirst
+  };
   try {
-    const answer = await fetchProviderAnswer(setting, question, evidence);
-    return { answer: answer ?? localAnswer(question, evidence), provider: answer ? setting.provider : 'local' };
+    const provider = createProvider(setting);
+    const answer = useCloud && setting.chatModel
+      ? await provider.chat(openAiMessages(question, selectedEvidence), setting.chatModel)
+      : null;
+    return {
+      answer: answer ?? localAnswer(question, selectedEvidence),
+      provider: answer ? setting.provider : 'local',
+      processing: { ...processing, channel: answer ? 'cloud' : 'local', provider: answer ? setting.provider : 'local' },
+      evidenceIds: selectedEvidence.map((item) => item.id)
+    };
   } catch (error) {
-    if (error instanceof AppError) throw error;
-    return { answer: localAnswer(question, evidence), provider: 'local-fallback' };
+    return {
+      answer: localAnswer(question, evidence),
+      provider: 'local-fallback',
+      processing: { ...processing, channel: 'local', provider: 'local-fallback' },
+      evidenceIds: evidence.map((item) => item.id)
+    };
   }
 }
 
