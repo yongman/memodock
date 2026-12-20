@@ -1,5 +1,6 @@
 import type { PoolClient } from 'pg';
 import { pool } from './db.js';
+import { config } from './config.js';
 import { AppError } from './errors.js';
 
 type Evidence = {
@@ -97,7 +98,8 @@ async function fetchProviderAnswer(setting: ProviderSetting, question: string, e
     return payload.content?.map((part) => part.text ?? '').join('').trim() || null;
   }
 
-  const baseUrl = (setting.baseUrl ?? 'http://localhost:11434').replace(/\/$/, '');
+  const defaultBaseUrl = setting.provider === 'openai-compatible' ? 'https://api.openai.com' : 'http://localhost:11434';
+  const baseUrl = (setting.baseUrl ?? defaultBaseUrl).replace(/\/$/, '');
   const endpoint = `${baseUrl}/v1/chat/completions`;
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   if (setting.apiKey) headers.authorization = `Bearer ${setting.apiKey}`;
@@ -128,10 +130,11 @@ async function getDefaultProvider(ownerId: string): Promise<ProviderSetting> {
   );
   const row = result.rows[0];
   return {
-    provider: row?.provider ?? 'none',
-    baseUrl: row?.baseUrl ?? null,
-    model: row?.model ?? null,
-    apiKey: row?.encryptedApiKey ?? null
+    // An explicit per-user setting (including 'none') overrides server defaults.
+    provider: row ? row.provider : config.AI_PROVIDER,
+    baseUrl: row ? row.baseUrl : config.AI_BASE_URL || null,
+    model: row ? row.model : config.AI_MODEL || null,
+    apiKey: row ? row.encryptedApiKey : config.AI_API_KEY || null
   };
 }
 
