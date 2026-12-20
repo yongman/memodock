@@ -1,5 +1,4 @@
-import { ZipArchive } from 'archiver';
-import { unzipSync, strFromU8 } from 'fflate';
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -628,7 +627,7 @@ export async function registerRoutes(app: FastifyInstance) {
     const user = await requireUser(request);
     const { itemId } = request.params as { itemId: string };
     await requireItem(user.id, itemId);
-    const input = z.object({ quote: z.string().min(1).max(20_000), locator: z.record(z.unknown()).default({}) }).parse(request.body);
+    const input = z.object({ quote: z.string().min(1).max(20_000), locator: z.record(z.string(), z.unknown()).default({}) }).parse(request.body);
     const result = await pool.query(
       `INSERT INTO highlights (item_id, owner_id, quote, locator) VALUES ($1, $2, $3, $4)
        RETURNING id, quote, locator, created_at AS "createdAt"`,
@@ -941,7 +940,7 @@ export async function registerRoutes(app: FastifyInstance) {
         entityType: z.literal('item'),
         entityId: z.string().uuid().optional(),
         operation: z.enum(['create', 'update', 'delete']),
-        payload: z.record(z.unknown()).default({})
+        payload: z.record(z.string(), z.unknown()).default({})
       })).max(100)
     }).parse(request.body);
     const accepted: string[] = [];
@@ -1041,13 +1040,12 @@ export async function registerRoutes(app: FastifyInstance) {
         .header('content-disposition', 'attachment; filename="memodock-export.md"')
         .send(markdown);
     }
-    const archive = new ZipArchive({ zlib: { level: 9 } });
-    archive.on('error', (error) => reply.raw.destroy(error));
+    const archive = zipSync({
+      'memodock.json': strToU8(JSON.stringify({ exportedAt: new Date().toISOString(), items: result.rows }, null, 2)),
+      'memodock.md': strToU8(markdown)
+    }, { level: 9 });
     reply.header('content-type', 'application/zip')
       .header('content-disposition', 'attachment; filename="memodock-export.zip"');
-    archive.append(JSON.stringify({ exportedAt: new Date().toISOString(), items: result.rows }, null, 2), { name: 'memodock.json' });
-    archive.append(markdown, { name: 'memodock.md' });
-    void archive.finalize();
     return reply.send(archive);
   });
 
