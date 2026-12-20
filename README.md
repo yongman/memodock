@@ -117,6 +117,7 @@ Add `-v` only when intentionally deleting both database and object-store volumes
 | `WEB_ORIGIN` | `http://localhost:3000` | CORS origin for the Web app |
 | `DATABASE_URL` | `postgres://memodock:memodock@localhost:5432/memodock` | PostgreSQL connection string |
 | `SESSION_COOKIE_NAME` | `memodock_session` | HttpOnly session cookie name |
+| `CSRF_COOKIE_NAME` | `memodock_csrf` | CSRF double-submit cookie name |
 | `SESSION_TTL_DAYS` | `30` | Session lifetime |
 | `VITE_API_BASE_URL` | `http://localhost:4000` | Host-dev Web API endpoint. Compose uses same-origin API paths |
 | `POSTGRES_PASSWORD` | generated | URL-safe database password |
@@ -125,8 +126,12 @@ Add `-v` only when intentionally deleting both database and object-store volumes
 | `BIND_ADDRESS`, `WEB_PORT` | `127.0.0.1`, `3000` | Published Web bind address and port |
 | `AI_PROVIDER` | `none` | Server fallback mode |
 | `AI_BASE_URL`, `AI_MODEL`, `AI_API_KEY` | empty | Server-only model configuration |
+| `PROVIDER_ENCRYPTION_KEY` | empty | 64-hex AES-256-GCM key for account-level provider API keys |
+| `OLLAMA_ALLOWED_HOSTS` | empty | Exact Ollama hosts allowed to use private HTTP/LAN addresses |
 
-Provider credentials stay on the API side. The current foundation stores provider settings in PostgreSQL and needs a secret manager or encryption-at-rest implementation for a production deployment.
+Provider credentials stay on the API side and account-level keys are encrypted with AES-256-GCM before database storage. Set `PROVIDER_ENCRYPTION_KEY` to a 32-byte key encoded as 64 hexadecimal characters before saving or using an account-level key. If it is missing, saving a key fails with a 503 and a stored account-level key fails closed instead of being sent to a provider. The server-wide `AI_API_KEY` remains an environment secret.
+
+Provider URLs are checked for HTTPS, embedded credentials, loopback, RFC1918, link-local, cloud metadata, reserved, and internal host targets. Ollama HTTP or private-network use requires the exact host in `OLLAMA_ALLOWED_HOSTS`, for example `OLLAMA_ALLOWED_HOSTS=192.168.1.20`. Cookie-authenticated write requests require the `X-CSRF-Token` header paired with the CSRF cookie.
 
 ## API entry points
 

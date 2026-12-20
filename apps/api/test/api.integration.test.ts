@@ -17,12 +17,25 @@ test('API capture, idempotency, hybrid search, citations and deletion cleanup', 
     assert.equal(register.statusCode, 201);
     const cookie = register.headers['set-cookie'];
     assert.ok(cookie);
-    const sessionCookie = Array.isArray(cookie) ? cookie[0].split(';')[0] : cookie.split(';')[0];
+    const sessionCookie = Array.isArray(cookie)
+      ? cookie.map((value) => value.split(';')[0]).join('; ')
+      : cookie.split(';')[0];
+    const csrfToken = register.json().csrfToken;
+    assert.ok(csrfToken);
+
+    const csrfRejected = await app.inject({
+      method: 'POST',
+      url: '/api/v1/items',
+      headers: { cookie: sessionCookie },
+      payload: { title: 'cross-site write', body: 'must be rejected' }
+    });
+    assert.equal(csrfRejected.statusCode, 403);
+    assert.equal(csrfRejected.json().error.code, 'csrf_invalid');
 
     const invalidCapture = await app.inject({
       method: 'POST',
       url: '/api/v1/items',
-      headers: { cookie: sessionCookie },
+      headers: { cookie: sessionCookie, 'x-csrf-token': csrfToken },
       payload: { title: 'missing body' }
     });
     assert.equal(invalidCapture.statusCode, 400);
@@ -38,19 +51,61 @@ test('API capture, idempotency, hybrid search, citations and deletion cleanup', 
     const first = await app.inject({
       method: 'POST',
       url: '/api/v1/items',
-      headers: { cookie: sessionCookie, 'idempotency-key': 'integration-idempotency-1' },
+      headers: { cookie: sessionCookie, 'x-csrf-token': csrfToken, 'idempotency-key': 'integration-idempotency-1' },
       payload
     });
     const second = await app.inject({
       method: 'POST',
       url: '/api/v1/items',
-      headers: { cookie: sessionCookie, 'idempotency-key': 'integration-idempotency-1' },
+      headers: { cookie: sessionCookie, 'x-csrf-token': csrfToken, 'idempotency-key': 'integration-idempotency-1' },
       payload
     });
     assert.equal(first.statusCode, 201);
     assert.equal(second.statusCode, 200);
     const itemId = first.json().item.id;
     assert.equal(second.json().item.id, itemId);
+
+    const boundary = 'memodock-security-test';
+    const multipartBody = Buffer.from([
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="file"; filename="evil.svg"',
+      'Content-Type: image/svg+xml',
+      '',
+      '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+      `--${boundary}--`,
+      ''
+    ].join('\r\n'));
+    const uploaded = await app.inject({
+      method: 'POST',
+      url: `/api/v1/items/${itemId}/attachments`,
+      headers: {
+        cookie: sessionCookie,
+        'x-csrf-token': csrfToken,
+        'content-type': `multipart/form-data; boundary=${boundary}`
+      },
+      payload: multipartBody
+    });
+    assert.equal(uploaded.statusCode, 201);
+    assert.equal(uploaded.json().attachment.contentType, 'application/octet-stream');
+    const attachmentId = uploaded.json().attachment.id;
+    const downloaded = await app.inject({
+      method: 'GET',
+      url: `/api/v1/attachments/${attachmentId}/download`,
+      headers: { cookie: sessionCookie }
+    });
+    assert.equal(downloaded.statusCode, 200);
+    assert.equal(downloaded.headers['content-type'], 'application/octet-stream');
+    assert.equal(downloaded.headers['content-disposition']?.startsWith('attachment;'), true);
+    assert.equal(downloaded.headers['x-content-type-options'], 'nosniff');
+
+    const ssrfRejected = await app.inject({
+      method: 'PUT',
+      url: '/api/v1/settings/providers/openai-compatible',
+      headers: { cookie: sessionCookie, 'x-csrf-token': csrfToken },
+      payload: { baseUrl: 'http://api:4000', model: 'test' }
+    });
+    assert.equal(ssrfRejected.statusCode, 400);
+    assert.equal(ssrfRejected.json().error.code, 'unsafe_provider_url');
 
     const search = await app.inject({
       method: 'GET',
@@ -72,7 +127,7 @@ test('API capture, idempotency, hybrid search, citations and deletion cleanup', 
     const answer = await app.inject({
       method: 'POST',
       url: '/api/v1/ai/ask',
-      headers: { cookie: sessionCookie },
+      headers: { cookie: sessionCookie, 'x-csrf-token': csrfToken },
       payload: { question: '这条资料的 URL 是什么？', view: 'all' }
     });
     assert.equal(answer.statusCode, 200);
@@ -81,7 +136,7 @@ test('API capture, idempotency, hybrid search, citations and deletion cleanup', 
     const deleted = await app.inject({
       method: 'DELETE',
       url: `/api/v1/items/${itemId}`,
-      headers: { cookie: sessionCookie }
+      headers: { cookie: sessionCookie, 'x-csrf-token': csrfToken }
     });
     assert.equal(deleted.statusCode, 204);
 

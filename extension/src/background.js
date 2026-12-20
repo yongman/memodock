@@ -14,6 +14,7 @@ import { CaptureQueue } from "./queue.js";
 
 const queue = new CaptureQueue();
 let syncPromise = null;
+const csrfTokens = new Map();
 
 function extensionSettings() {
   return new Promise((resolve) => {
@@ -94,6 +95,26 @@ async function rememberContentHash(contentHash) {
     ...(settings.recentContentHashes || []).filter((hash) => hash !== contentHash)
   ].slice(0, 200);
   await saveSettings({ recentContentHashes });
+}
+
+async function getCsrfToken(baseUrl, headers) {
+  if (csrfTokens.has(baseUrl)) {
+    return csrfTokens.get(baseUrl);
+  }
+  const response = await fetch(getApiUrl(baseUrl, "/auth/me"), {
+    headers,
+    credentials: "include"
+  });
+  if (!response.ok) {
+    const error = await readApiError(response);
+    throw new Error(error.message);
+  }
+  const body = await response.json();
+  if (!body.csrfToken) {
+    throw new Error("MemoDock did not return a CSRF token");
+  }
+  csrfTokens.set(baseUrl, body.csrfToken);
+  return body.csrfToken;
 }
 
 function getActiveTab(tabId = null) {
@@ -247,6 +268,7 @@ async function uploadEntry(entry) {
   if (settings.apiToken) {
     headers.Authorization = `Bearer ${settings.apiToken}`;
   }
+  headers["X-CSRF-Token"] = await getCsrfToken(settings.apiBaseUrl, headers);
 
   const response = await fetch(getCaptureEndpoint(settings.apiBaseUrl), {
     method: "POST",

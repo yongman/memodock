@@ -2,6 +2,7 @@ import type { PoolClient } from 'pg';
 import { pool } from './db.js';
 import { config } from './config.js';
 import { AppError } from './errors.js';
+import { allowedOllamaHosts, assertProviderUrlSafe, decryptProviderKey, encryptProviderKey } from './security.js';
 
 type Evidence = {
   id: string;
@@ -77,7 +78,9 @@ async function fetchProviderAnswer(setting: ProviderSetting, question: string, e
   const messages = openAiMessages(question, evidence);
 
   if (setting.provider === 'anthropic') {
-    const endpoint = `${setting.baseUrl ?? 'https://api.anthropic.com'}/v1/messages`;
+    const baseUrl = setting.baseUrl ?? 'https://api.anthropic.com';
+    await assertProviderUrlSafe(baseUrl, setting.provider);
+    const endpoint = `${baseUrl.replace(/\/$/, '')}/v1/messages`;
     const response = await fetch(endpoint, {
       method: 'POST',
       headers: {
@@ -100,6 +103,9 @@ async function fetchProviderAnswer(setting: ProviderSetting, question: string, e
 
   const defaultBaseUrl = setting.provider === 'openai-compatible' ? 'https://api.openai.com' : 'http://localhost:11434';
   const baseUrl = (setting.baseUrl ?? defaultBaseUrl).replace(/\/$/, '');
+  await assertProviderUrlSafe(baseUrl, setting.provider, {
+    allowedPrivateHosts: setting.provider === 'ollama' ? allowedOllamaHosts() : []
+  });
   const endpoint = `${baseUrl}/v1/chat/completions`;
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   if (setting.apiKey) headers.authorization = `Bearer ${setting.apiKey}`;
@@ -116,12 +122,13 @@ async function fetchProviderAnswer(setting: ProviderSetting, question: string, e
 
 async function getDefaultProvider(ownerId: string): Promise<ProviderSetting> {
   const result = await pool.query<{
+    id: string;
     provider: ProviderSetting['provider'];
     baseUrl: string | null;
     model: string | null;
     encryptedApiKey: string | null;
   }>(
-    `SELECT provider, base_url AS "baseUrl", model, encrypted_api_key AS "encryptedApiKey"
+    `SELECT id, provider, base_url AS "baseUrl", model, encrypted_api_key AS "encryptedApiKey"
      FROM provider_settings
      WHERE owner_id = $1
      ORDER BY is_default DESC, updated_at DESC
@@ -129,12 +136,26 @@ async function getDefaultProvider(ownerId: string): Promise<ProviderSetting> {
     [ownerId]
   );
   const row = result.rows[0];
+  let apiKey = row ? row.encryptedApiKey : config.AI_API_KEY || null;
+  if (row?.encryptedApiKey) {
+    if (row.encryptedApiKey.startsWith('v1:')) {
+      apiKey = decryptProviderKey(row.encryptedApiKey);
+    } else {
+      // Migrate keys written by the pre-encryption release on first use.
+      const migrated = encryptProviderKey(row.encryptedApiKey);
+      await pool.query(
+        'UPDATE provider_settings SET encrypted_api_key = $1 WHERE id = $2 AND encrypted_api_key = $3',
+        [migrated, row.id, row.encryptedApiKey]
+      );
+      apiKey = row.encryptedApiKey;
+    }
+  }
   return {
     // An explicit per-user setting (including 'none') overrides server defaults.
     provider: row ? row.provider : config.AI_PROVIDER,
     baseUrl: row ? row.baseUrl : config.AI_BASE_URL || null,
     model: row ? row.model : config.AI_MODEL || null,
-    apiKey: row ? row.encryptedApiKey : config.AI_API_KEY || null
+    apiKey
   };
 }
 

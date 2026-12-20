@@ -32,13 +32,18 @@ type View = 'inbox' | 'all' | 'favorites' | 'archived' | 'collections' | 'tags' 
 const apiBase = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:4000';
 const queueKey = 'memodock-offline-queue';
 const recentKey = 'memodock-recent-cache';
+let csrfToken = '';
 
 async function request(path: string, options: RequestInit = {}) {
   const isForm = options.body instanceof FormData;
   const headers = new Headers(options.headers);
   if (!isForm && !headers.has('content-type')) headers.set('content-type', 'application/json');
+  if (options.method && !['GET', 'HEAD', 'OPTIONS'].includes(options.method.toUpperCase()) && csrfToken) {
+    headers.set('x-csrf-token', csrfToken);
+  }
   const response = await fetch(`${apiBase}${path}`, { ...options, credentials: 'include', headers });
   const data = response.status === 204 ? null : await response.json();
+  if (data?.csrfToken) csrfToken = data.csrfToken;
   if (!response.ok) throw new Error(data?.error?.message ?? '请求失败');
   return data;
 }
