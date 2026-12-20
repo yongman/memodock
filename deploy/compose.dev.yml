@@ -1,0 +1,5 @@
+# Explicit host-development override; never use on an exposed server.
+services:
+  postgres:
+    ports:
+      - "127.0.0.1:55432:5432"

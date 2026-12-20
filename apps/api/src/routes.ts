@@ -72,6 +72,35 @@ const collectionSchema = z.object({
   name: z.string().trim().min(1).max(120),
   description: z.string().trim().max(500).default('')
 });
+const smartViewQuerySchema = z.object({
+  q: z.string().trim().max(500).optional(),
+  view: z.enum(['inbox', 'all', 'favorites', 'archived']).optional(),
+  in: z.enum(['inbox', 'all', 'favorites', 'archived']).optional(),
+  type: z.enum(['note', 'link', 'clip', 'image', 'file']).optional(),
+  collectionId: z.string().uuid().optional(),
+  tagId: z.string().uuid().optional(),
+  sourceDomain: z.string().trim().max(255).optional(),
+  after: z.string().optional(),
+  before: z.string().optional()
+});
+const smartViewSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+  description: z.string().trim().max(500).default(''),
+  query: smartViewQuerySchema.default({})
+});
+
+const organizationCommitSchema = z.object({
+  suggestionId: z.string().uuid(),
+  fields: z.array(z.enum(['summary', 'tags', 'topics', 'entities', 'actionItems'])).min(1).max(5)
+});
+
+const evaluationQuestionSchema = z.object({
+  question: z.string().trim().min(1).max(4_000),
+  expectedAnswer: z.string().max(20_000).optional(),
+  expectedItemIds: z.array(z.string().uuid()).max(50).default([])
+});
+
+const organizationModelVersion = 'local-heuristic-v1';
 
 const siteTemplateRulesSchema = z.object({
   title: z.string().trim().max(200).optional(),
@@ -113,6 +142,79 @@ function contentHash(title: string, body: string, sourceUrl?: string) {
   return createHash('sha256').update(`${title}\n${body}\n${sourceUrl ?? ''}`).digest('hex');
 }
 
+function smartViewInput(query: z.infer<typeof smartViewQuerySchema>, limit = 50, offset = 0): SearchInput {
+  return {
+    q: query.q,
+    view: query.in ?? query.view ?? 'all',
+    type: query.type,
+    collectionId: query.collectionId,
+    tagId: query.tagId,
+    sourceDomain: query.sourceDomain,
+    from: query.after,
+    to: query.before,
+    limit,
+    offset
+  };
+}
+
+function textSentences(value: string) {
+  return value
+    .replace(/\s+/g, ' ')
+    .trim()
+    .split(/(?<=[.!?。！？])\s+/u)
+    .map((sentence) => sentence.trim())
+    .filter(Boolean);
+}
+
+function organizationKeywords(title: string, body: string) {
+  const stopWords = new Set([
+    'this', 'that', 'with', 'from', 'have', 'will', 'what', 'when', 'where',
+    'the', 'and', 'for', 'are', 'was', 'were', '可以', '以及', '这个', '内容',
+    '我们', '一个', '进行', '需要', '如果', '没有', '关于'
+  ]);
+  const counts = new Map<string, number>();
+  const tokens = `${title} ${body}`.toLocaleLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}_/-]{1,}/gu) ?? [];
+  for (const token of tokens) {
+    if (token.length < 2 || stopWords.has(token)) continue;
+    counts.set(token, (counts.get(token) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))
+    .slice(0, 6)
+    .map(([token]) => token);
+}
+
+function organizationEntities(title: string, body: string) {
+  const candidates = `${title} ${body}`.match(/#[\p{L}\p{N}_-]+|[A-Z][A-Za-z0-9_-]{2,}|[\u4e00-\u9fff]{2,8}/gu) ?? [];
+  const stopWords = new Set(['这是', '我们', '可以', '内容', '知识库', '今天', '然后', '如果']);
+  return [...new Set(candidates.map((value) => value.replace(/^#/, '').trim()))]
+    .filter((value) => value.length >= 2 && !stopWords.has(value))
+    .slice(0, 8)
+    .map((name) => ({ name, entityType: 'concept' }));
+}
+
+function organizationActionItems(body: string) {
+  return body
+    .split(/\r?\n/)
+    .map((line) => line.trim().replace(/^[-*]\s+/, ''))
+    .filter((line) => /^(todo|next|action|下一步|待办|需要|应该|计划)/iu.test(line) || /TODO|待办/iu.test(line))
+    .map((line) => line.replace(/^(todo|next|action|下一步|待办)[:：\s-]*/iu, '').trim())
+    .filter(Boolean)
+    .slice(0, 8);
+}
+
+function buildOrganizationPayload(item: { title: string; body: string }) {
+  const sentences = textSentences(item.body);
+  const keywords = organizationKeywords(item.title, item.body);
+  return {
+    summary: sentences.slice(0, 3).join(' ').slice(0, 600) || item.body.slice(0, 600),
+    tags: keywords.slice(0, 5),
+    topics: keywords.slice(0, 4),
+    entities: organizationEntities(item.title, item.body),
+    actionItems: organizationActionItems(item.body)
+  };
+}
+
 function bodyFromRequest(request: FastifyRequest) {
   return request.body as Record<string, unknown>;
 }
@@ -132,7 +234,8 @@ async function itemById(ownerId: string, itemId: string, includeDeleted = false)
             i.reader_settings AS "readerSettings", i.link_status AS "linkStatus",
             i.status, i.is_favorite AS "isFavorite", i.capture_status AS "captureStatus",
             i.index_status AS "indexStatus", i.index_error AS "indexError",
-            i.content_hash AS "contentHash", i.created_at AS "createdAt",
+            i.content_hash AS "contentHash", i.ai_summary AS "aiSummary",
+            i.topics, i.created_at AS "createdAt",
             i.updated_at AS "updatedAt",
             COALESCE((SELECT json_agg(json_build_object('id', t.id, 'name', t.name) ORDER BY t.name)
                       FROM item_tags it JOIN tags t ON t.id = it.tag_id WHERE it.item_id = i.id), '[]') AS tags,
@@ -473,11 +576,83 @@ export async function registerRoutes(app: FastifyInstance) {
     };
   });
 
+  app.get('/api/v1/smart-views', async (request) => {
+    const user = await requireUser(request);
+    const result = await pool.query(
+      `SELECT id, name, description, query, created_at AS "createdAt", updated_at AS "updatedAt"
+       FROM smart_views WHERE owner_id = $1 ORDER BY name`,
+      [user.id]
+    );
+    return { views: result.rows };
+  });
+
+  app.post('/api/v1/smart-views', async (request, reply) => {
+    const user = await requireUser(request);
+    const input = smartViewSchema.parse(request.body);
+    const result = await pool.query(
+      `INSERT INTO smart_views (owner_id, name, description, query)
+       VALUES ($1, $2, $3, $4::jsonb)
+       ON CONFLICT (owner_id, name) DO UPDATE SET description = EXCLUDED.description, query = EXCLUDED.query
+       RETURNING id, name, description, query, created_at AS "createdAt", updated_at AS "updatedAt"`,
+      [user.id, input.name, input.description, JSON.stringify(input.query)]
+    );
+    return reply.status(201).send({ view: result.rows[0] });
+  });
+
+  app.patch('/api/v1/smart-views/:viewId', async (request) => {
+    const user = await requireUser(request);
+    const { viewId } = request.params as { viewId: string };
+    const input = smartViewSchema.partial().parse(request.body);
+    const existing = await pool.query(
+      `SELECT id, name, description, query FROM smart_views WHERE id = $1 AND owner_id = $2`,
+      [viewId, user.id]
+    );
+    if (!existing.rows[0]) throw new AppError('smart_view_not_found', 'Smart view was not found', 404);
+    const current = existing.rows[0];
+    const result = await pool.query(
+      `UPDATE smart_views
+       SET name = $1, description = $2, query = $3::jsonb
+       WHERE id = $4 AND owner_id = $5
+       RETURNING id, name, description, query, created_at AS "createdAt", updated_at AS "updatedAt"`,
+      [
+        input.name ?? current.name,
+        input.description ?? current.description,
+        JSON.stringify(input.query ?? current.query),
+        viewId,
+        user.id
+      ]
+    );
+    return { view: result.rows[0] };
+  });
+
+  app.delete('/api/v1/smart-views/:viewId', async (request, reply) => {
+    const user = await requireUser(request);
+    const { viewId } = request.params as { viewId: string };
+    await pool.query('DELETE FROM smart_views WHERE id = $1 AND owner_id = $2', [viewId, user.id]);
+    return reply.status(204).send();
+  });
+
+  app.get('/api/v1/smart-views/:viewId/items', async (request) => {
+    const user = await requireUser(request);
+    const { viewId } = request.params as { viewId: string };
+    const paging = z.object({
+      limit: z.coerce.number().int().min(1).max(100).default(50),
+      offset: z.coerce.number().int().min(0).max(10_000).default(0)
+    }).parse(request.query);
+    const result = await pool.query<{ query: z.infer<typeof smartViewQuerySchema> }>(
+      `SELECT query FROM smart_views WHERE id = $1 AND owner_id = $2`,
+      [viewId, user.id]
+    );
+    if (!result.rows[0]) throw new AppError('smart_view_not_found', 'Smart view was not found', 404);
+    const query = smartViewQuerySchema.parse(result.rows[0].query);
+    return { items: await findItems(user.id, smartViewInput(query, paging.limit, paging.offset)), query };
+  });
+
   app.get('/api/v1/items/:itemId', async (request) => {
     const user = await requireUser(request);
     const { itemId } = request.params as { itemId: string };
     const item = await requireItem(user.id, itemId);
-    const [revisions, attachments, highlights] = await Promise.all([
+    const [revisions, attachments, highlights, actions, entities] = await Promise.all([
       pool.query(
         `SELECT id, revision_number AS "revisionNumber", title, body, created_at AS "createdAt"
          FROM item_revisions WHERE item_id = $1 AND owner_id = $2 ORDER BY revision_number DESC`,
@@ -493,9 +668,128 @@ export async function registerRoutes(app: FastifyInstance) {
         `SELECT id, quote, locator, created_at AS "createdAt"
          FROM highlights WHERE item_id = $1 AND owner_id = $2 ORDER BY created_at DESC`,
         [itemId, user.id]
+      ),
+      pool.query(
+        `SELECT id, text, status, created_at AS "createdAt", completed_at AS "completedAt"
+         FROM item_action_items WHERE item_id = $1 AND owner_id = $2 ORDER BY created_at DESC`,
+        [itemId, user.id]
+      ),
+      pool.query(
+        `SELECT e.id, e.name, e.entity_type AS "entityType", ie.source
+         FROM item_entities ie JOIN entities e ON e.id = ie.entity_id
+         WHERE ie.item_id = $1 AND e.owner_id = $2 ORDER BY e.name`,
+        [itemId, user.id]
       )
     ]);
-    return { item, revisions: revisions.rows, attachments: attachments.rows, highlights: highlights.rows };
+    return {
+      item,
+      revisions: revisions.rows,
+      attachments: attachments.rows,
+      highlights: highlights.rows,
+      actionItems: actions.rows,
+      entities: entities.rows
+    };
+  });
+
+  app.get('/api/v1/items/:itemId/related', async (request) => {
+    const user = await requireUser(request);
+    const { itemId } = request.params as { itemId: string };
+    await requireItem(user.id, itemId);
+    const source = await pool.query<{ embedding: string | null; contentHash: string | null; normalizedUrl: string | null }>(
+      `SELECT embedding, content_hash AS "contentHash", normalized_url AS "normalizedUrl"
+       FROM knowledge_items WHERE id = $1 AND owner_id = $2`,
+      [itemId, user.id]
+    );
+    const current = source.rows[0];
+    const [similar, related, duplicates, backlinks, outgoing] = await Promise.all([
+      current?.embedding
+        ? pool.query(
+          `SELECT i.id, i.title, i.body, i.type, i.source_url AS "sourceUrl",
+                  round((1 - (i.embedding <=> $3::vector))::numeric, 4)::float8 AS score,
+                  'similar' AS "relationType"
+           FROM knowledge_items i
+           WHERE i.owner_id = $1 AND i.id <> $2 AND i.deleted_at IS NULL AND i.embedding IS NOT NULL
+           ORDER BY i.embedding <=> $3::vector
+           LIMIT 8`,
+          [user.id, itemId, current.embedding]
+        )
+        : Promise.resolve({ rows: [] }),
+      pool.query(
+        `WITH candidate_scores AS (
+           SELECT i.id,
+                  (
+                    CASE WHEN i.source_domain IS NOT NULL AND i.source_domain = current_item.source_domain THEN 2 ELSE 0 END
+                    + (SELECT count(*) FROM item_tags a JOIN item_tags b ON b.tag_id = a.tag_id
+                       WHERE a.item_id = $2 AND b.item_id = i.id)
+                    + (SELECT count(*) FROM collection_items a JOIN collection_items b ON b.collection_id = a.collection_id
+                       WHERE a.item_id = $2 AND b.item_id = i.id)
+                  )::float8 AS score
+           FROM knowledge_items i
+           JOIN knowledge_items current_item ON current_item.id = $2
+           WHERE i.owner_id = $1 AND i.id <> $2 AND i.deleted_at IS NULL
+         )
+         SELECT i.id, i.title, i.body, i.type, i.source_url AS "sourceUrl",
+                candidate_scores.score, 'related' AS "relationType"
+         FROM candidate_scores JOIN knowledge_items i ON i.id = candidate_scores.id
+         WHERE candidate_scores.score > 0
+         ORDER BY candidate_scores.score DESC, i.updated_at DESC
+         LIMIT 8`,
+        [user.id, itemId]
+      ),
+      pool.query(
+        `SELECT i.id, i.title, i.body, i.type, i.source_url AS "sourceUrl",
+                1::float8 AS score, 'duplicate' AS "relationType"
+         FROM knowledge_items i
+         WHERE i.owner_id = $1 AND i.id <> $2 AND i.deleted_at IS NULL
+           AND (($3::text IS NOT NULL AND i.content_hash = $3::text)
+             OR ($4::text IS NOT NULL AND i.normalized_url = $4::text))
+         ORDER BY i.updated_at DESC LIMIT 8`,
+        [user.id, itemId, current?.contentHash ?? null, current?.normalizedUrl ?? null]
+      ),
+      pool.query(
+        `SELECT i.id, i.title, i.body, i.type, i.source_url AS "sourceUrl",
+                r.relation_type AS "relationType", 1::float8 AS score
+         FROM relations r JOIN knowledge_items i ON i.id = r.from_item_id
+         WHERE r.owner_id = $1 AND r.to_item_id = $2 AND i.deleted_at IS NULL
+         ORDER BY i.updated_at DESC LIMIT 20`,
+        [user.id, itemId]
+      ),
+      pool.query(
+        `SELECT i.id, i.title, i.body, i.type, i.source_url AS "sourceUrl",
+                r.relation_type AS "relationType", 1::float8 AS score
+         FROM relations r JOIN knowledge_items i ON i.id = r.to_item_id
+         WHERE r.owner_id = $1 AND r.from_item_id = $2 AND i.deleted_at IS NULL
+         ORDER BY i.updated_at DESC LIMIT 20`,
+        [user.id, itemId]
+      )
+    ]);
+    return {
+      similar: similar.rows,
+      related: related.rows,
+      duplicates: duplicates.rows,
+      backlinks: backlinks.rows,
+      outgoing: outgoing.rows
+    };
+  });
+
+  app.post('/api/v1/items/:itemId/relations', async (request) => {
+    const user = await requireUser(request);
+    const { itemId } = request.params as { itemId: string };
+    const input = z.object({
+      toItemId: z.string().uuid(),
+      relationType: z.enum(['link', 'reference', 'related']).default('link')
+    }).parse(request.body);
+    await requireItem(user.id, itemId);
+    await requireItem(user.id, input.toItemId);
+    const result = await pool.query(
+      `INSERT INTO relations (owner_id, from_item_id, to_item_id, relation_type)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (from_item_id, to_item_id, relation_type) DO NOTHING
+       RETURNING id, from_item_id AS "fromItemId", to_item_id AS "toItemId",
+                 relation_type AS "relationType", created_at AS "createdAt"`,
+      [user.id, itemId, input.toItemId, input.relationType]
+    );
+    return { relation: result.rows[0] ?? null };
   });
 
   app.post('/api/v1/items', async (request, reply) => {
@@ -1405,12 +1699,14 @@ export async function registerRoutes(app: FastifyInstance) {
       [item.id, user.id]
     );
     const result = await pool.query(
-      `INSERT INTO ai_writeback_drafts (owner_id, item_id, base_revision, proposed_title, proposed_body, diff)
-       VALUES ($1, $2, $3, $4, $5, $6::jsonb)
+      `INSERT INTO ai_writeback_drafts
+         (owner_id, item_id, base_revision, proposed_title, proposed_body, diff, model_version)
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7)
        RETURNING id, item_id AS "itemId", base_revision AS "baseRevision",
                  proposed_title AS "proposedTitle", proposed_body AS "proposedBody",
-                 diff, created_at AS "createdAt", expires_at AS "expiresAt"`,
-      [user.id, item.id, revision.rows[0].revisionNumber, proposedTitle, proposedBody, JSON.stringify(lineDiff(item.body, proposedBody))]
+                 diff, model_version AS "modelVersion",
+                 created_at AS "createdAt", expires_at AS "expiresAt"`,
+      [user.id, item.id, revision.rows[0].revisionNumber, proposedTitle, proposedBody, JSON.stringify(lineDiff(item.body, proposedBody)), organizationModelVersion]
     );
     return { draft: result.rows[0] };
   });
@@ -1459,7 +1755,12 @@ export async function registerRoutes(app: FastifyInstance) {
          VALUES ($1, $2, $3, $4, $5)`,
         [item.id, user.id, draft.proposedTitle, draft.proposedBody, nextRevision]
       );
-      await client.query('UPDATE ai_writeback_drafts SET committed_at = now() WHERE id = $1', [input.draftId]);
+      await client.query(
+        `UPDATE ai_writeback_drafts
+         SET committed_at = now(), confirmed_by = $1, confirmed_at = now()
+         WHERE id = $2`,
+        [user.id, input.draftId]
+      );
       await createSyncEvent(client, user.id, 'item', item.id, 'ai_writeback', updated.rows[0]);
       await client.query('COMMIT');
       return { item: updated.rows[0], revisionNumber: nextRevision };
@@ -1469,6 +1770,663 @@ export async function registerRoutes(app: FastifyInstance) {
     } finally {
       client.release();
     }
+  });
+
+  app.post('/api/v1/ai/organize/preview', async (request) => {
+    const user = await requireUser(request);
+    const input = z.object({ itemId: z.string().uuid() }).parse(request.body);
+    const item = await requireItem(user.id, input.itemId);
+    const revision = await pool.query<{ revisionNumber: number }>(
+      `SELECT COALESCE(MAX(revision_number), 0) AS "revisionNumber"
+       FROM item_revisions WHERE item_id = $1 AND owner_id = $2`,
+      [item.id, user.id]
+    );
+    const payload = buildOrganizationPayload({ title: item.title, body: item.body });
+    const result = await pool.query(
+      `INSERT INTO ai_organization_suggestions
+         (owner_id, item_id, base_revision, model_version, payload)
+       VALUES ($1, $2, $3, $4, $5::jsonb)
+       RETURNING id, item_id AS "itemId", base_revision AS "baseRevision",
+                 model_version AS "modelVersion", payload, status,
+                 created_at AS "createdAt"`,
+      [user.id, item.id, revision.rows[0].revisionNumber, organizationModelVersion, JSON.stringify(payload)]
+    );
+    return { suggestion: result.rows[0] };
+  });
+
+  app.get('/api/v1/items/:itemId/organization-suggestions', async (request) => {
+    const user = await requireUser(request);
+    const { itemId } = request.params as { itemId: string };
+    await requireItem(user.id, itemId);
+    const result = await pool.query(
+      `SELECT id, item_id AS "itemId", base_revision AS "baseRevision",
+              model_version AS "modelVersion", payload, status,
+              created_at AS "createdAt", reviewed_at AS "reviewedAt"
+       FROM ai_organization_suggestions
+       WHERE item_id = $1 AND owner_id = $2
+       ORDER BY created_at DESC LIMIT 20`,
+      [itemId, user.id]
+    );
+    return { suggestions: result.rows };
+  });
+
+  app.post('/api/v1/ai/organize/commit', async (request) => {
+    const user = await requireUser(request);
+    const input = organizationCommitSchema.parse(request.body);
+    const result = await pool.query(
+      `SELECT id, item_id AS "itemId", base_revision AS "baseRevision",
+              model_version AS "modelVersion", payload
+       FROM ai_organization_suggestions
+       WHERE id = $1 AND owner_id = $2 AND status = 'pending'`,
+      [input.suggestionId, user.id]
+    );
+    const suggestion = result.rows[0];
+    if (!suggestion) throw new AppError('organization_suggestion_not_found', 'This organization suggestion is no longer pending', 404);
+    const item = await requireItem(user.id, suggestion.itemId);
+    const currentRevision = await pool.query<{ revisionNumber: number }>(
+      `SELECT COALESCE(MAX(revision_number), 0) AS "revisionNumber"
+       FROM item_revisions WHERE item_id = $1 AND owner_id = $2`,
+      [item.id, user.id]
+    );
+    if (currentRevision.rows[0].revisionNumber !== suggestion.baseRevision) {
+      throw new AppError('organization_suggestion_conflict', 'The note changed after this suggestion was generated', 409);
+    }
+    const [existingTags, existingActions, existingEntities] = await Promise.all([
+      pool.query(`SELECT t.name FROM item_tags it JOIN tags t ON t.id = it.tag_id WHERE it.item_id = $1 AND t.owner_id = $2`, [item.id, user.id]),
+      pool.query(`SELECT text, status FROM item_action_items WHERE item_id = $1 AND owner_id = $2 ORDER BY created_at`, [item.id, user.id]),
+      pool.query(
+        `SELECT e.name, e.entity_type AS "entityType"
+         FROM item_entities ie JOIN entities e ON e.id = ie.entity_id
+         WHERE ie.item_id = $1 AND e.owner_id = $2 ORDER BY e.name`,
+        [item.id, user.id]
+      )
+    ]);
+    const payload = suggestion.payload as {
+      summary?: string;
+      tags?: string[];
+      topics?: string[];
+      entities?: Array<{ name: string; entityType?: string }>;
+      actionItems?: string[];
+    };
+    const previousState = {
+      aiSummary: item.aiSummary ?? null,
+      topics: item.topics ?? [],
+      tags: existingTags.rows.map((row) => row.name),
+      actions: existingActions.rows,
+      entities: existingEntities.rows
+    };
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      if (input.fields.includes('summary')) {
+        await client.query(
+          `UPDATE knowledge_items SET ai_summary = $1 WHERE id = $2 AND owner_id = $3`,
+          [payload.summary ?? null, item.id, user.id]
+        );
+      }
+      if (input.fields.includes('topics')) {
+        await client.query(
+          `UPDATE knowledge_items SET topics = $1::jsonb WHERE id = $2 AND owner_id = $3`,
+          [JSON.stringify(payload.topics ?? []), item.id, user.id]
+        );
+      }
+      if (input.fields.includes('tags')) {
+        for (const name of payload.tags ?? []) {
+          const tag = await client.query<{ id: string }>(
+            `INSERT INTO tags (owner_id, name) VALUES ($1, $2)
+             ON CONFLICT (owner_id, name) DO UPDATE SET name = EXCLUDED.name
+             RETURNING id`,
+            [user.id, name]
+          );
+          await client.query(
+            `INSERT INTO item_tags (item_id, tag_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+            [item.id, tag.rows[0].id]
+          );
+        }
+      }
+      if (input.fields.includes('entities')) {
+        for (const candidate of payload.entities ?? []) {
+          const entity = await client.query<{ id: string }>(
+            `INSERT INTO entities (owner_id, name, entity_type)
+             VALUES ($1, $2, $3)
+             ON CONFLICT (owner_id, name, entity_type) DO UPDATE SET name = EXCLUDED.name
+             RETURNING id`,
+            [user.id, candidate.name, candidate.entityType ?? 'concept']
+          );
+          await client.query(
+            `INSERT INTO item_entities (item_id, entity_id, source)
+             VALUES ($1, $2, 'ai-confirmed') ON CONFLICT DO NOTHING`,
+            [item.id, entity.rows[0].id]
+          );
+        }
+      }
+      if (input.fields.includes('actionItems')) {
+        for (const text of payload.actionItems ?? []) {
+          await client.query(
+            `INSERT INTO item_action_items (owner_id, item_id, text)
+             SELECT $1, $2, $3
+             WHERE NOT EXISTS (
+               SELECT 1 FROM item_action_items WHERE owner_id = $1 AND item_id = $2 AND text = $3
+             )`,
+            [user.id, item.id, text]
+          );
+        }
+      }
+      await client.query(
+        `UPDATE ai_organization_suggestions
+         SET status = 'accepted', previous_state = $1::jsonb, reviewed_at = now(), reviewed_by = $2
+         WHERE id = $3 AND owner_id = $2`,
+        [JSON.stringify(previousState), user.id, suggestion.id]
+      );
+      await client.query(
+        `INSERT INTO organization_audit_events
+           (owner_id, item_id, suggestion_id, action, model_version, payload)
+         VALUES ($1, $2, $3, 'accepted', $4, $5::jsonb)`,
+        [user.id, item.id, suggestion.id, suggestion.modelVersion, JSON.stringify({ fields: input.fields, payload })]
+      );
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+    return {
+      suggestionId: suggestion.id,
+      item: await requireItem(user.id, item.id),
+      fields: input.fields
+    };
+  });
+
+  app.post('/api/v1/ai/organize/reject', async (request) => {
+    const user = await requireUser(request);
+    const input = z.object({ suggestionId: z.string().uuid() }).parse(request.body);
+    const result = await pool.query(
+      `UPDATE ai_organization_suggestions
+       SET status = 'rejected', reviewed_at = now(), reviewed_by = $1
+       WHERE id = $2 AND owner_id = $1 AND status = 'pending'
+       RETURNING item_id AS "itemId", model_version AS "modelVersion"`,
+      [user.id, input.suggestionId]
+    );
+    if (!result.rows[0]) throw new AppError('organization_suggestion_not_found', 'This organization suggestion is no longer pending', 404);
+    await pool.query(
+      `INSERT INTO organization_audit_events
+         (owner_id, item_id, suggestion_id, action, model_version)
+       VALUES ($1, $2, $3, 'rejected', $4)`,
+      [user.id, result.rows[0].itemId, input.suggestionId, result.rows[0].modelVersion]
+    );
+    return { status: 'rejected', suggestionId: input.suggestionId };
+  });
+
+  app.post('/api/v1/ai/organize/revert', async (request) => {
+    const user = await requireUser(request);
+    const input = z.object({ suggestionId: z.string().uuid() }).parse(request.body);
+    const result = await pool.query(
+      `SELECT id, item_id AS "itemId", previous_state AS "previousState", model_version AS "modelVersion"
+       FROM ai_organization_suggestions
+       WHERE id = $1 AND owner_id = $2 AND status = 'accepted'`,
+      [input.suggestionId, user.id]
+    );
+    const suggestion = result.rows[0];
+    if (!suggestion?.previousState) throw new AppError('organization_revert_unavailable', 'This suggestion has no reversible state', 409);
+    const previous = suggestion.previousState as {
+      aiSummary: string | null;
+      topics: unknown[];
+      tags: string[];
+      actions: Array<{ text: string; status: string }>;
+      entities: Array<{ name: string; entityType: string }>;
+    };
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        `UPDATE knowledge_items SET ai_summary = $1, topics = $2::jsonb WHERE id = $3 AND owner_id = $4`,
+        [previous.aiSummary, JSON.stringify(previous.topics ?? []), suggestion.itemId, user.id]
+      );
+      await client.query('DELETE FROM item_tags WHERE item_id = $1', [suggestion.itemId]);
+      for (const name of previous.tags ?? []) {
+        const tag = await client.query<{ id: string }>(
+          `SELECT id FROM tags WHERE owner_id = $1 AND name = $2`,
+          [user.id, name]
+        );
+        if (tag.rows[0]) await client.query(`INSERT INTO item_tags (item_id, tag_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [suggestion.itemId, tag.rows[0].id]);
+      }
+      await client.query('DELETE FROM item_action_items WHERE item_id = $1 AND owner_id = $2', [suggestion.itemId, user.id]);
+      for (const action of previous.actions ?? []) {
+        await client.query(
+          `INSERT INTO item_action_items (owner_id, item_id, text, status, completed_at)
+           VALUES ($1, $2, $3, $4, CASE WHEN $4 = 'done' THEN now() ELSE NULL END)`,
+          [user.id, suggestion.itemId, action.text, action.status]
+        );
+      }
+      await client.query('DELETE FROM item_entities WHERE item_id = $1', [suggestion.itemId]);
+      for (const entity of previous.entities ?? []) {
+        const found = await client.query<{ id: string }>(
+          `SELECT id FROM entities WHERE owner_id = $1 AND name = $2 AND entity_type = $3`,
+          [user.id, entity.name, entity.entityType]
+        );
+        if (found.rows[0]) await client.query(`INSERT INTO item_entities (item_id, entity_id, source) VALUES ($1, $2, 'reverted') ON CONFLICT DO NOTHING`, [suggestion.itemId, found.rows[0].id]);
+      }
+      await client.query(
+        `UPDATE ai_organization_suggestions SET status = 'reverted', reviewed_at = now(), reviewed_by = $1 WHERE id = $2`,
+        [user.id, suggestion.id]
+      );
+      await client.query(
+        `INSERT INTO organization_audit_events
+           (owner_id, item_id, suggestion_id, action, model_version, payload)
+         VALUES ($1, $2, $3, 'reverted', $4, $5::jsonb)`,
+        [user.id, suggestion.itemId, suggestion.id, suggestion.modelVersion, JSON.stringify({ previous })]
+      );
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+    return { status: 'reverted', suggestionId: suggestion.id };
+  });
+
+  app.get('/api/v1/entities', async (request) => {
+    const user = await requireUser(request);
+    const result = await pool.query(
+      `SELECT e.id, e.name, e.entity_type AS "entityType", e.description,
+              count(ie.item_id)::int AS "itemCount"
+       FROM entities e LEFT JOIN item_entities ie ON ie.entity_id = e.id
+       WHERE e.owner_id = $1
+       GROUP BY e.id ORDER BY e.name LIMIT 500`,
+      [user.id]
+    );
+    return { entities: result.rows };
+  });
+
+  app.post('/api/v1/entities/:entityId/relations', async (request) => {
+    const user = await requireUser(request);
+    const { entityId } = request.params as { entityId: string };
+    const input = z.object({
+      toEntityId: z.string().uuid(),
+      relationType: z.string().trim().min(1).max(80),
+      evidence: z.record(z.string(), z.unknown()).default({})
+    }).parse(request.body);
+    const entities = await pool.query(
+      `SELECT id FROM entities WHERE owner_id = $1 AND id = ANY($2::uuid[])`,
+      [user.id, [entityId, input.toEntityId]]
+    );
+    if (entities.rows.length !== 2) throw new AppError('entity_not_found', 'Both entities must belong to the current account', 404);
+    const result = await pool.query(
+      `INSERT INTO entity_relations
+         (owner_id, from_entity_id, to_entity_id, relation_type, evidence)
+       VALUES ($1, $2, $3, $4, $5::jsonb)
+       ON CONFLICT (from_entity_id, to_entity_id, relation_type)
+       DO UPDATE SET evidence = EXCLUDED.evidence
+       RETURNING id, from_entity_id AS "fromEntityId", to_entity_id AS "toEntityId",
+                 relation_type AS "relationType", evidence`,
+      [user.id, entityId, input.toEntityId, input.relationType, JSON.stringify(input.evidence)]
+    );
+    return { relation: result.rows[0] };
+  });
+
+  app.post('/api/v1/review/queue/build', async (request) => {
+    const user = await requireUser(request);
+    const input = z.object({
+      queueType: z.enum(['highlight', 'favorite', 'review']).default('review'),
+      itemIds: z.array(z.string().uuid()).max(500).optional()
+    }).parse(request.body ?? {});
+    const candidates = await pool.query<{ id: string; source: unknown }>(
+      `SELECT i.id,
+              jsonb_build_object(
+                'hasHighlight', EXISTS (SELECT 1 FROM highlights h WHERE h.item_id = i.id),
+                'isFavorite', i.is_favorite,
+                'source', CASE WHEN EXISTS (SELECT 1 FROM highlights h WHERE h.item_id = i.id) THEN 'highlight' ELSE 'favorite' END
+              ) AS source
+       FROM knowledge_items i
+       WHERE i.owner_id = $1 AND i.deleted_at IS NULL
+         AND ($2::uuid[] IS NULL OR i.id = ANY($2::uuid[]))
+         AND (
+           ($3 = 'highlight' AND EXISTS (SELECT 1 FROM highlights h WHERE h.item_id = i.id))
+           OR ($3 = 'favorite' AND i.is_favorite = true)
+           OR ($3 = 'review' AND (i.is_favorite = true OR EXISTS (SELECT 1 FROM highlights h WHERE h.item_id = i.id)))
+         )
+       ORDER BY i.updated_at DESC LIMIT 500`,
+      [user.id, input.itemIds ?? null, input.queueType]
+    );
+    for (const candidate of candidates.rows) {
+      await pool.query(
+        `INSERT INTO review_queue_items (owner_id, item_id, queue_type, source)
+         VALUES ($1, $2, $3, $4::jsonb)
+         ON CONFLICT (owner_id, item_id, queue_type)
+         DO UPDATE SET state = 'queued', due_at = now(), source = EXCLUDED.source, completed_at = NULL`,
+        [user.id, candidate.id, input.queueType, JSON.stringify(candidate.source)]
+      );
+    }
+    return { queued: candidates.rows.length };
+  });
+
+  app.get('/api/v1/review/queue', async (request) => {
+    const user = await requireUser(request);
+    const input = z.object({
+      queueType: z.enum(['highlight', 'favorite', 'review']).optional(),
+      limit: z.coerce.number().int().min(1).max(100).default(30)
+    }).parse(request.query);
+    const result = await pool.query(
+      `SELECT q.id, q.item_id AS "itemId", q.queue_type AS "queueType",
+              q.state, q.due_at AS "dueAt", q.source,
+              i.title, i.body, i.type, i.source_url AS "sourceUrl",
+              COALESCE((SELECT json_agg(json_build_object('quote', h.quote, 'locator', h.locator) ORDER BY h.created_at DESC)
+                        FROM highlights h WHERE h.item_id = i.id), '[]') AS highlights
+       FROM review_queue_items q JOIN knowledge_items i ON i.id = q.item_id
+       WHERE q.owner_id = $1 AND i.deleted_at IS NULL AND q.state <> 'completed'
+         AND ($2::text IS NULL OR q.queue_type = $2)
+       ORDER BY q.due_at, q.created_at LIMIT $3`,
+      [user.id, input.queueType ?? null, input.limit]
+    );
+    return { queue: result.rows };
+  });
+
+  app.post('/api/v1/review/queue/:queueId/complete', async (request) => {
+    const user = await requireUser(request);
+    const { queueId } = request.params as { queueId: string };
+    const result = await pool.query(
+      `UPDATE review_queue_items
+       SET state = 'completed', completed_at = now()
+       WHERE id = $1 AND owner_id = $2
+       RETURNING id, state, completed_at AS "completedAt"`,
+      [queueId, user.id]
+    );
+    if (!result.rows[0]) throw new AppError('review_queue_item_not_found', 'Review queue item was not found', 404);
+    return { queueItem: result.rows[0] };
+  });
+
+  app.post('/api/v1/review/queue/:queueId/snooze', async (request) => {
+    const user = await requireUser(request);
+    const { queueId } = request.params as { queueId: string };
+    const input = z.object({ days: z.number().int().min(1).max(365).default(1) }).parse(request.body ?? {});
+    const result = await pool.query(
+      `UPDATE review_queue_items
+       SET state = 'snoozed', due_at = now() + ($1 || ' days')::interval
+       WHERE id = $2 AND owner_id = $3
+       RETURNING id, state, due_at AS "dueAt"`,
+      [input.days, queueId, user.id]
+    );
+    if (!result.rows[0]) throw new AppError('review_queue_item_not_found', 'Review queue item was not found', 404);
+    return { queueItem: result.rows[0] };
+  });
+
+  app.get('/api/v1/discovery/overview', async (request) => {
+    const user = await requireUser(request);
+    const input = z.object({ limit: z.coerce.number().int().min(1).max(500).default(100) }).parse(request.query);
+    const [topics, tags, timeline] = await Promise.all([
+      pool.query(
+        `SELECT topic, count(*)::int AS count
+         FROM knowledge_items i CROSS JOIN LATERAL jsonb_array_elements_text(COALESCE(i.topics, '[]'::jsonb)) topic
+         WHERE i.owner_id = $1 AND i.deleted_at IS NULL
+         GROUP BY topic ORDER BY count DESC, topic LIMIT $2`,
+        [user.id, input.limit]
+      ),
+      pool.query(
+        `SELECT t.name, count(*)::int AS count
+         FROM tags t JOIN item_tags it ON it.tag_id = t.id
+         JOIN knowledge_items i ON i.id = it.item_id
+         WHERE t.owner_id = $1 AND i.deleted_at IS NULL
+         GROUP BY t.name ORDER BY count DESC, t.name LIMIT $2`,
+        [user.id, input.limit]
+      ),
+      pool.query(
+        `SELECT date_trunc('day', i.created_at) AS day, count(*)::int AS count,
+                COALESCE(json_agg(json_build_object('id', i.id, 'title', i.title) ORDER BY i.created_at DESC)
+                  FILTER (WHERE i.id IS NOT NULL), '[]') AS items
+         FROM knowledge_items i
+         WHERE i.owner_id = $1 AND i.deleted_at IS NULL
+         GROUP BY date_trunc('day', i.created_at)
+         ORDER BY day DESC LIMIT $2`,
+        [user.id, Math.min(input.limit, 60)]
+      )
+    ]);
+    return { topics: topics.rows, tags: tags.rows, timeline: timeline.rows };
+  });
+
+  app.post('/api/v1/feedback', async (request, reply) => {
+    const user = await requireUser(request);
+    const input = z.object({
+      itemId: z.string().uuid().optional(),
+      messageId: z.string().uuid().optional(),
+      eventType: z.enum(['helpful', 'irrelevant', 'citation_error']),
+      metadata: z.record(z.string(), z.unknown()).default({})
+    }).parse(request.body);
+    if (!input.itemId && !input.messageId) {
+      throw new AppError('feedback_target_required', 'Feedback must reference an item or message', 400);
+    }
+    const result = await pool.query(
+      `INSERT INTO feedback_events (owner_id, item_id, message_id, event_type, metadata)
+       VALUES ($1, $2, $3, $4, $5::jsonb)
+       RETURNING id, item_id AS "itemId", message_id AS "messageId",
+                 event_type AS "eventType", metadata, created_at AS "createdAt"`,
+      [user.id, input.itemId ?? null, input.messageId ?? null, input.eventType, JSON.stringify(input.metadata)]
+    );
+    return reply.status(201).send({ feedback: result.rows[0] });
+  });
+
+  app.get('/api/v1/feedback/summary', async (request) => {
+    const user = await requireUser(request);
+    const result = await pool.query(
+      `SELECT event_type AS "eventType", count(*)::int AS count
+       FROM feedback_events WHERE owner_id = $1 GROUP BY event_type ORDER BY event_type`,
+      [user.id]
+    );
+    return { feedback: result.rows };
+  });
+
+  app.get('/api/v1/evaluations/sets', async (request) => {
+    const user = await requireUser(request);
+    const result = await pool.query(
+      `SELECT s.id, s.name, s.description, s.created_at AS "createdAt",
+              count(q.id)::int AS "questionCount"
+       FROM evaluation_sets s LEFT JOIN evaluation_questions q ON q.set_id = s.id
+       WHERE s.owner_id = $1 GROUP BY s.id ORDER BY s.created_at DESC`,
+      [user.id]
+    );
+    return { sets: result.rows };
+  });
+
+  app.post('/api/v1/evaluations/sets', async (request, reply) => {
+    const user = await requireUser(request);
+    const input = z.object({
+      name: z.string().trim().min(1).max(160),
+      description: z.string().trim().max(500).default('')
+    }).parse(request.body);
+    const result = await pool.query(
+      `INSERT INTO evaluation_sets (owner_id, name, description)
+       VALUES ($1, $2, $3)
+       ON CONFLICT (owner_id, name) DO UPDATE SET description = EXCLUDED.description
+       RETURNING id, name, description, created_at AS "createdAt"`,
+      [user.id, input.name, input.description]
+    );
+    return reply.status(201).send({ set: result.rows[0] });
+  });
+
+  app.post('/api/v1/evaluations/sets/import', async (request, reply) => {
+    const user = await requireUser(request);
+    const input = z.object({
+      name: z.string().trim().min(1).max(160),
+      description: z.string().trim().max(500).default(''),
+      questions: z.array(evaluationQuestionSchema).min(1).max(2_000)
+    }).parse(request.body);
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const set = await client.query<{ id: string }>(
+        `INSERT INTO evaluation_sets (owner_id, name, description)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (owner_id, name) DO UPDATE SET description = EXCLUDED.description
+         RETURNING id`,
+        [user.id, input.name, input.description]
+      );
+      for (const question of input.questions) {
+        await client.query(
+          `INSERT INTO evaluation_questions
+             (owner_id, set_id, question, expected_answer, expected_item_ids)
+           VALUES ($1, $2, $3, $4, $5::uuid[])`,
+          [user.id, set.rows[0].id, question.question, question.expectedAnswer ?? null, question.expectedItemIds]
+        );
+      }
+      await client.query('COMMIT');
+      return reply.status(201).send({ setId: set.rows[0].id, imported: input.questions.length });
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  });
+
+  app.post('/api/v1/evaluations/sets/:setId/questions', async (request, reply) => {
+    const user = await requireUser(request);
+    const { setId } = request.params as { setId: string };
+    const set = await pool.query(`SELECT id FROM evaluation_sets WHERE id = $1 AND owner_id = $2`, [setId, user.id]);
+    if (!set.rows[0]) throw new AppError('evaluation_set_not_found', 'Evaluation set was not found', 404);
+    const input = evaluationQuestionSchema.parse(request.body);
+    const result = await pool.query(
+      `INSERT INTO evaluation_questions (owner_id, set_id, question, expected_answer, expected_item_ids)
+       VALUES ($1, $2, $3, $4, $5::uuid[])
+       RETURNING id, question, expected_answer AS "expectedAnswer",
+                 expected_item_ids AS "expectedItemIds", created_at AS "createdAt"`,
+      [user.id, setId, input.question, input.expectedAnswer ?? null, input.expectedItemIds]
+    );
+    return reply.status(201).send({ question: result.rows[0] });
+  });
+
+  app.post('/api/v1/evaluations/runs', async (request) => {
+    const user = await requireUser(request);
+    const input = z.object({ setId: z.string().uuid() }).parse(request.body);
+    const set = await pool.query(`SELECT id FROM evaluation_sets WHERE id = $1 AND owner_id = $2`, [input.setId, user.id]);
+    if (!set.rows[0]) throw new AppError('evaluation_set_not_found', 'Evaluation set was not found', 404);
+    const questions = await pool.query(
+      `SELECT id, question, expected_item_ids AS "expectedItemIds"
+       FROM evaluation_questions WHERE set_id = $1 AND owner_id = $2 ORDER BY created_at`,
+      [input.setId, user.id]
+    );
+    const run = await pool.query(
+      `INSERT INTO evaluation_runs (owner_id, set_id, status)
+       VALUES ($1, $2, 'running') RETURNING id`,
+      [user.id, input.setId]
+    );
+    const runId = run.rows[0].id as string;
+    const metrics = { recallAt10: 0, citationAccuracy: null as number | null, abstentionRate: 0, latencyMs: 0, questionCount: questions.rows.length };
+    let recallTotal = 0;
+    let citationTotal = 0;
+    let citationCount = 0;
+    let abstainedCount = 0;
+    let latencyTotal = 0;
+    try {
+      for (const question of questions.rows) {
+        const startedAt = Date.now();
+        const evidenceRows = await findItems(user.id, {
+          q: question.question, view: 'all', limit: 10, offset: 0
+        });
+        const evidence = evidenceRows.map((item) => ({
+          id: item.id as string,
+          title: item.title as string,
+          body: item.body as string,
+          sourceUrl: item.sourceUrl as string | null,
+          sourceTitle: item.title as string,
+          sourceDomain: item.sourceDomain as string | null
+        }));
+        const generated = await answerWithEvidence(user.id, question.question, evidence);
+        const expected = question.expectedItemIds as string[];
+        const retrievedIds = evidence.map((item) => item.id);
+        const intersection = retrievedIds.filter((id) => expected.includes(id));
+        const recall = expected.length ? intersection.length / expected.length : null;
+        const citationCorrect = expected.length ? intersection.length > 0 : null;
+        const abstained = evidence.length === 0;
+        const latency = Date.now() - startedAt;
+        if (recall !== null) recallTotal += recall;
+        if (citationCorrect !== null) {
+          citationTotal += citationCorrect ? 1 : 0;
+          citationCount += 1;
+        }
+        if (abstained) abstainedCount += 1;
+        latencyTotal += latency;
+        await pool.query(
+          `INSERT INTO evaluation_results
+             (owner_id, run_id, question_id, answer, retrieved_item_ids,
+              recall_at_10, citation_correct, abstained, latency_ms, retrieval_channels, citations)
+           VALUES ($1, $2, $3, $4, $5::uuid[], $6, $7, $8, $9, $10::jsonb, $11::jsonb)`,
+          [
+            user.id, runId, question.id, generated.answer, retrievedIds, recall,
+            citationCorrect, abstained, latency,
+            JSON.stringify({ keyword: true, vector: true, hybrid: true }),
+            JSON.stringify(evidence.map((item) => ({ itemId: item.id, title: item.title, excerpt: item.body.slice(0, 360) })))
+          ]
+        );
+      }
+      const count = questions.rows.length || 1;
+      metrics.recallAt10 = recallTotal / count;
+      metrics.citationAccuracy = citationCount ? citationTotal / citationCount : null;
+      metrics.abstentionRate = abstainedCount / count;
+      metrics.latencyMs = latencyTotal / count;
+      await pool.query(
+        `UPDATE evaluation_runs SET status = 'completed', metrics = $1::jsonb, completed_at = now()
+         WHERE id = $2 AND owner_id = $3`,
+        [JSON.stringify(metrics), runId, user.id]
+      );
+    } catch (error) {
+      await pool.query(
+        `UPDATE evaluation_runs SET status = 'failed', metrics = $1::jsonb, completed_at = now()
+         WHERE id = $2 AND owner_id = $3`,
+        [JSON.stringify({ error: error instanceof Error ? error.message : 'evaluation failed' }), runId, user.id]
+      );
+      throw error;
+    }
+    return { runId, metrics };
+  });
+
+  app.get('/api/v1/evaluations/runs/:runId', async (request) => {
+    const user = await requireUser(request);
+    const { runId } = request.params as { runId: string };
+    const run = await pool.query(
+      `SELECT id, set_id AS "setId", status, metrics, created_at AS "createdAt", completed_at AS "completedAt"
+       FROM evaluation_runs WHERE id = $1 AND owner_id = $2`,
+      [runId, user.id]
+    );
+    if (!run.rows[0]) throw new AppError('evaluation_run_not_found', 'Evaluation run was not found', 404);
+    const results = await pool.query(
+      `SELECT id, question_id AS "questionId", answer, retrieved_item_ids AS "retrievedItemIds",
+              recall_at_10 AS "recallAt10", citation_correct AS "citationCorrect",
+              abstained, latency_ms AS "latencyMs", retrieval_channels AS "retrievalChannels",
+              citations, created_at AS "createdAt"
+       FROM evaluation_results WHERE run_id = $1 AND owner_id = $2 ORDER BY created_at`,
+      [runId, user.id]
+    );
+    return { run: run.rows[0], results: results.rows };
+  });
+
+  app.get('/api/v1/evaluations/runs/:runId/export', async (request, reply) => {
+    const user = await requireUser(request);
+    const { runId } = request.params as { runId: string };
+    const result = await pool.query(
+      `SELECT q.question, r.recall_at_10 AS "recallAt10",
+              r.citation_correct AS "citationCorrect", r.abstained,
+              r.latency_ms AS "latencyMs", r.retrieval_channels AS "retrievalChannels"
+       FROM evaluation_results r JOIN evaluation_questions q ON q.id = r.question_id
+       WHERE r.run_id = $1 AND r.owner_id = $2 ORDER BY r.created_at`,
+      [runId, user.id]
+    );
+    const csvCell = (value: unknown) => `"${String(value ?? '').replace(/"/g, '""')}"`;
+    const csv = [
+      ['question', 'recall_at_10', 'citation_correct', 'abstained', 'latency_ms', 'retrieval_channels'].join(','),
+      ...result.rows.map((row) => [
+        csvCell(row.question),
+        csvCell(row.recallAt10),
+        csvCell(row.citationCorrect),
+        csvCell(row.abstained),
+        csvCell(row.latencyMs),
+        csvCell(JSON.stringify(row.retrievalChannels))
+      ].join(','))
+    ].join('\n');
+    return reply
+      .header('content-type', 'text/csv; charset=utf-8')
+      .header('content-disposition', `attachment; filename="memodock-evaluation-${runId}.csv"`)
+      .send(csv);
   });
 
   app.get('/api/v1/settings/providers', async (request) => {

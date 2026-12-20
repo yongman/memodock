@@ -1,6 +1,6 @@
 # MemoDock
 
-MemoDock is a capture-first personal knowledge base with a runnable Web/PWA, Fastify API, PostgreSQL and pgvector stack. The current release covers the core capture, organization, search, citation and synchronization loop.
+MemoDock is a capture-first personal knowledge base with a runnable Web/PWA, Fastify API, PostgreSQL and pgvector stack. The current release covers the core capture, organization, search, citation and synchronization loop, plus user-confirmed knowledge discovery and review workflows.
 
 ## Project information
 
@@ -21,9 +21,10 @@ apps/api/test/        API unit and integration tests
 test/                 PWA and capture contract tests
 db/migrations/        PostgreSQL and pgvector schema migrations
 scripts/migrate.mjs   Idempotent migration runner
-deploy/nginx.conf     Web container routing and MIME configuration
+scripts/compose-smoke.mjs  Compose health and capture smoke test
+deploy/               Nginx configuration and deployment runbook
 Dockerfile            Multi-stage API and Web images
-docker-compose.yml    PostgreSQL, API and Web services
+docker-compose.yml    PostgreSQL/pgvector, private MinIO, migrations, API and Web stack
 ```
 
 ## Implemented capabilities
@@ -40,7 +41,7 @@ docker-compose.yml    PostgreSQL, API and Web services
 - JSON, Markdown and ZIP export plus JSON, Markdown and ZIP import
 - Browser speech capture that saves an editable transcript draft and optionally keeps the original audio attachment
 - Reading queue with unread, reading, snoozed and read states, progress, reminders, Reader font and dark-mode settings, table of contents, highlights and annotations
-- Site templates with domain matching, enable/disable, selector preview and reset-by-delete behavior
+- Site templates with domain matching, enable/disable, selector preview, metadata variables and reset-to-default behavior
 
 ### API
 
@@ -51,11 +52,20 @@ docker-compose.yml    PostgreSQL, API and Web services
 - PostgreSQL full-text search and deterministic local embeddings with hybrid ranking
 - Evidence-grounded local AI answers with citations and write-back preview and commit routes
 - Tags, collections, favorites, archive, revisions, highlights and attachments
-- Source metadata, capture method, HTML snapshot history and client-driven link freshness checks
-- Voice draft, OCR, PDF page and transcription processing routes with idempotent capture events
 - Sync pull and push endpoints with per-user data isolation
 - Provider settings for OpenAI-compatible, Anthropic, Ollama and no-AI mode
 - JSON, Markdown and ZIP export and import
+- Smart views and saved searches with keyword, type, source and date filters
+- Similar content, related content, duplicate detection and reverse-link panels
+- AI organization previews for summaries, tags, topics, entities and action items
+- Explicit accept, reject, revert and audit records for AI organization suggestions
+- Lightweight entity pages and user-created entity relations
+- Optional review queues from favorites and highlights
+- Topic summaries and time-based discovery views
+- Personal evaluation sets with Recall@10, citation accuracy, abstention rate, latency and retrieval-channel metrics
+- CSV evaluation export and unified helpful, irrelevant and citation-error feedback events
+- Source metadata, capture method, HTML snapshot history and client-driven link freshness checks
+- Voice draft, OCR, PDF page and transcription processing routes with idempotency keys and observable processing jobs
 
 ### Chromium extension
 
@@ -71,11 +81,13 @@ Native `ACTION_SEND` and `ACTION_SEND_MULTIPLE` support requires a separate Andr
 
 ## Quick start with local services
 
-Requirements are Node.js 24 or newer, npm 11 or newer and PostgreSQL 16 with pgvector.
+Requirements are Node.js 24 or newer, npm 11 or newer, Docker Engine with Compose v2.20 or newer, and PostgreSQL 16 with pgvector for host-only development.
 
 ```bash
-cp .env.example .env
-npm install
+node scripts/init-env.mjs
+set -a; . ./.env; set +a
+docker compose -f docker-compose.yml -f deploy/compose.dev.yml up -d --wait postgres
+npm ci
 npm run migrate
 npm run dev
 ```
@@ -90,19 +102,24 @@ DATABASE_URL=postgres://memodock:memodock@localhost:55432/memodock npm run migra
 DATABASE_URL=postgres://memodock:memodock@localhost:55432/memodock npm run dev
 ```
 
+The development override publishes PostgreSQL only on `127.0.0.1:55432`. The generated `.env` points host processes there, while Compose services use the internal database hostname. Do not run host Web and Compose Web on port 3000 simultaneously.
+
 ## Docker Compose
 
 ```bash
-docker compose up --build
+node scripts/init-env.mjs
+docker compose config --quiet
+docker compose up -d --build --wait --wait-timeout 180
+node scripts/compose-smoke.mjs
 ```
 
-The stack exposes the Web app at `http://localhost:3000`, the API at `http://localhost:4000` and PostgreSQL at `localhost:55432`. Stop the stack with the following command.
+Open `http://localhost:3000`. Nginx proxies `/api/` and `/healthz` to the API on the internal Compose network. Database, API and MinIO ports remain private by default. Stop the stack with the following command.
 
 ```bash
 docker compose down
 ```
 
-Add `-v` only when the local PostgreSQL volume should be deleted.
+Add `-v` only when intentionally deleting both database and object-store volumes. The full backup, restore, diagnostics and failure guide is in `deploy/README.md`.
 
 ## Environment variables
 
@@ -115,7 +132,13 @@ Add `-v` only when the local PostgreSQL volume should be deleted.
 | `DATABASE_URL` | `postgres://memodock:memodock@localhost:5432/memodock` | PostgreSQL connection string |
 | `SESSION_COOKIE_NAME` | `memodock_session` | HttpOnly session cookie name |
 | `SESSION_TTL_DAYS` | `30` | Session lifetime |
-| `VITE_API_BASE_URL` | `http://localhost:4000` | API origin baked into the Web build |
+| `VITE_API_BASE_URL` | `http://localhost:4000` | Host-dev Web API endpoint. Compose uses same-origin API paths |
+| `POSTGRES_PASSWORD` | generated | URL-safe database password |
+| `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | generated | Private MinIO credentials |
+| `S3_BUCKET` | `memodock` | MinIO bucket initialized by Compose |
+| `BIND_ADDRESS`, `WEB_PORT` | `127.0.0.1`, `3000` | Published Web bind address and port |
+| `AI_PROVIDER` | `none` | Server fallback mode |
+| `AI_BASE_URL`, `AI_MODEL`, `AI_API_KEY` | empty | Server-only model configuration |
 
 Provider credentials stay on the API side. The current foundation stores provider settings in PostgreSQL and needs a secret manager or encryption-at-rest implementation for a production deployment.
 
@@ -134,9 +157,33 @@ All routes use the `/api/v1` prefix.
 - `PATCH /api/v1/items/:id`
 - `DELETE /api/v1/items/:id`
 - `GET /api/v1/search`
+- `GET`, `POST`, `PATCH` and `DELETE /api/v1/smart-views`
+- `GET /api/v1/smart-views/:id/items`
+- `GET /api/v1/items/:id/related`
+- `POST /api/v1/items/:id/relations`
 - `POST /api/v1/ai/ask`
 - `POST /api/v1/ai/writeback/preview`
 - `POST /api/v1/ai/writeback/commit`
+- `POST /api/v1/ai/organize/preview`
+- `POST /api/v1/ai/organize/commit`
+- `POST /api/v1/ai/organize/reject`
+- `POST /api/v1/ai/organize/revert`
+- `GET /api/v1/items/:id/organization-suggestions`
+- `GET /api/v1/entities`
+- `POST /api/v1/entities/:id/relations`
+- `POST /api/v1/review/queue/build`
+- `GET /api/v1/review/queue`
+- `POST /api/v1/review/queue/:id/complete`
+- `POST /api/v1/review/queue/:id/snooze`
+- `GET /api/v1/discovery/overview`
+- `POST /api/v1/feedback`
+- `GET /api/v1/feedback/summary`
+- `GET`, `POST /api/v1/evaluations/sets`
+- `POST /api/v1/evaluations/sets/import`
+- `POST /api/v1/evaluations/sets/:id/questions`
+- `POST /api/v1/evaluations/runs`
+- `GET /api/v1/evaluations/runs/:id`
+- `GET /api/v1/evaluations/runs/:id/export`
 - `GET`, `POST` and `DELETE /api/v1/tags`
 - `GET`, `POST` and `DELETE /api/v1/collections`
 - `POST /api/v1/items/:id/tags`
@@ -193,9 +240,13 @@ The following path can be run from a clean checkout without an external AI crede
 8. Add tags or collections, mark the item as a favorite, archive it, edit it and inspect its revision history.
 9. Disconnect the network, capture another note and restore the network. The local queue retries through `/api/v1/sync/push`.
 10. Export JSON, Markdown or ZIP from Settings and import the exported file into the same account.
-11. Open 阅读队列, mark a link as reading, adjust Reader font or dark mode, save a highlight and mark it read.
-12. Open 站点模板, save `example.com` rules, paste sample HTML into the preview and verify extracted title, author and selection.
-13. In Chromium, open Inbox and use 语音转写. Stop the recording to save the browser transcript as an editable draft with the original WebM audio.
+11. Open Smart Views and save a filter such as `type=clip`, `sourceDomain=example.com` or a date range.
+12. Open a note detail, inspect Similar content and Related content, generate an AI organization preview, then accept or reject it. Accepted writes can be reverted from the same panel.
+13. Open Review Queue, generate a queue from favorites and highlights, then complete or snooze an entry.
+14. Open AI Evaluation, create a personal question set, add questions with optional expected item IDs, run the set and export the measured CSV.
+15. Open 阅读队列, mark a link as reading, adjust Reader font or dark mode, save a highlight and mark it read.
+16. Open 站点模板, save `example.com` rules, paste sample HTML into the preview and verify extracted title, author, metadata and selection.
+17. In Chromium, open Inbox and use 语音转写. Stop the recording to save the browser transcript as an editable draft with the original WebM audio.
 
 The browser extension path is documented in `extension/README.md`. The Android sharing path is an installed PWA flow. Open the Web app over HTTPS or localhost, install it in Android Chrome, share text, a URL, an image or a PDF to MemoDock, verify that the share payload appears in Inbox and restore connectivity to test queue synchronization.
 
@@ -212,22 +263,20 @@ MEMODOCK_INTEGRATION_TESTS=1 \
 npm run test:pwa
 npm run test:extension
 npm run build
-npm run migrate
 npm audit --omit=dev
-docker compose up --build -d
-curl -i http://localhost:4000/healthz
-curl -i http://localhost:3000/manifest.webmanifest
+docker compose up -d --build --wait --wait-timeout 180
+node scripts/compose-smoke.mjs
+docker compose run --rm --no-deps -T --entrypoint /bin/sh storage-init < scripts/storage-check.sh
 ```
 
 - TypeScript checks passed for API and Web.
-- API suite passed 9 tests with 1 integration test skipped when integration mode was disabled.
-- API suite passed 10 tests with PostgreSQL and migrations available. It covered registration, the 400 validation contract, idempotent capture, hybrid search, AI citations, deletion cleanup, site template extraction, reader state, snapshot history and page-aware media processing.
+- API suite passed 9 tests with 1 integration test skipped when integration mode was disabled before the latest main integration.
+- API integration suite passed the full API test suite with PostgreSQL and migrations available. It covers registration, the 400 validation contract, idempotent capture, hybrid search, AI citations, deletion cleanup, smart views, related content, organization approval and revert, review queues, evaluation runs and feedback, voice capture, site templates, reader state, snapshot history and page-aware media processing.
 - PWA and capture suite passed 6 tests.
 - Chromium extension suite passed 9 tests.
 - Production API and Web build passed.
-- Migration `003_media_reader_templates.sql` applied successfully against PostgreSQL 16 with pgvector.
 - `npm audit --omit=dev` reported zero vulnerabilities after the Zod upgrade and the removal of the vulnerable `archiver` dependency chain.
-- Compose rebuilt PostgreSQL, API and Web successfully. `GET /healthz` returned HTTP 200 with database status `ok`.
+- Compose started PostgreSQL, API and Web successfully. `GET /healthz` returned HTTP 200 with database status `ok`.
 - Compose served `/manifest.webmanifest` with `Content-Type: application/manifest+json`.
 
 ## Review results
@@ -245,21 +294,20 @@ The remaining release verification work covers a browser compatibility matrix, p
 ## Remaining scope and risks
 
 - Native Android APK, Firefox and Safari extensions, and an iOS client are not included.
-- Attachment bytes are stored in PostgreSQL and limited to 25 MB. S3 or MinIO object storage is a follow-up deployment option.
+- Compose provisions a private MinIO bucket and verifies its basic object path, while the current attachment API stores bytes in PostgreSQL and limits files to 25 MB. An application S3 adapter remains follow-up work.
+- Indexing is synchronous in API transactions, so the `processing_jobs` table is not an active worker queue yet.
 - Native OCR engines, binary PDF parsing, server-side audio transcription and YouTube/media extraction are not bundled. The API accepts retryable OCR, PDF page text and transcription results, while the Chromium Web Speech path runs in the browser.
 - The extension preserves rich capture metadata in its queue, while the foundation item route currently persists the common title, body and source fields. A capture-aware persistence route is required for server-side author, publication date and snapshot fields.
-- Advanced smart views, saved searches, knowledge graph entities, review queues, evaluation datasets, MCP automation, sharing permissions and multi-user collaboration remain follow-up work.
+- Smart views, saved searches, related-content panels, lightweight entity records, review queues and evaluation datasets are implemented in this subtask. Full graph visualization, automated entity relation extraction and background evaluation scheduling remain follow-up work.
 - Provider settings require production secret management and encryption-at-rest work.
 - A real Chrome or Edge install flow and Android system share flow were not executed in this environment. The README records reproducible manual steps for those checks.
 - The Reader and site-template pages were verified by production build and API integration tests. Browser interaction and microphone permission flow still require a manual Chromium run.
-- Browser speech recognition depends on the Chromium Web Speech API. The API stores the transcript and audio without requiring a model credential. Server-side audio transcription is not bundled.
-- OCR and PDF processing expose a local, retryable processing contract. PDF page text can be submitted as page-separated input and is stored in `document_chunks` with page locators. A native OCR engine and background media worker are not bundled.
-- Snapshot refresh is client-driven. The server stores each supplied snapshot version and compares hashes. It does not fetch arbitrary URLs from the server, which avoids turning refresh into an SSRF surface.
+- Browser speech recognition depends on the Chromium Web Speech API. The API stores the transcript and audio without requiring a model credential.
+- Snapshot refresh is client-driven. The server stores each supplied snapshot version and compares hashes. It does not fetch arbitrary URLs from the server.
 
 ## Next steps
 
 1. Add capture-aware persistence and asynchronous processing jobs for snapshots, OCR, PDF text and media transcription.
-2. Add saved searches, smart views, related-content panels, review queues and user-confirmed entity suggestions.
-3. Add a provider privacy policy per space and model version tracking for every embedding and answer.
-4. Add native Android sharing when an Android SDK and device validation environment are available.
-5. Run browser compatibility, performance and security regression suites against a deployed HTTPS environment.
+2. Add a provider privacy policy per space and model version tracking for every embedding and answer.
+3. Add native Android sharing when an Android SDK and device validation environment are available.
+4. Run browser compatibility, performance and security regression suites against a deployed HTTPS environment.
