@@ -127,6 +127,12 @@ docker compose down
 
 Add `-v` only when intentionally deleting both database and object-store volumes. The full backup, restore, diagnostics and failure guide is in `deploy/README.md`.
 
+### Local network access
+
+Before starting Compose, set `BIND_ADDRESS=0.0.0.0` in the private `.env` and set both `WEB_ORIGIN` and `PUBLIC_APP_ORIGIN` to the actual LAN origin, for example `http://192.168.31.11:3000`. Allow TCP `WEB_PORT` on the trusted LAN firewall, then open that same origin from another device. Web and `/api/` share this published port; PostgreSQL, MinIO and the raw API port remain private. Register your own account; there is no default administrator.
+
+Basic capture, search and local evidence Q&A work over LAN HTTP, including browsers without `crypto.randomUUID` outside secure contexts. HTTP is suitable only for a trusted local demo: passwords and content are not transport-encrypted. Use trusted HTTPS for sensitive use, PWA installation, service-worker offline support, Android sharing and microphone access. Do not expose this HTTP demo through a public router port forward.
+
 ## Environment variables
 
 | Variable | Default | Purpose |

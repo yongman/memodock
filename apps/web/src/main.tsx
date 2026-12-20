@@ -1,6 +1,7 @@
 import { FormEvent, useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ReaderPage, ReaderTools, SiteTemplatesPage, VoiceCapture } from './features.js';
+import { createClientId } from './client-id.js';
 import './styles.css';
 
 type User = { id: string; email: string; displayName: string };
@@ -110,7 +111,7 @@ function saveQueue(queue: ReturnType<typeof loadQueue>) {
 
 function queueCapture(payload: Record<string, unknown>) {
   const queue = loadQueue();
-  queue.push({ clientEventId: crypto.randomUUID(), entityType: 'item', operation: 'create', payload });
+  queue.push({ clientEventId: createClientId(), entityType: 'item', operation: 'create', payload });
   saveQueue(queue);
 }
 
@@ -243,7 +244,7 @@ function Composer({ onSaved, onStatus }: { onSaved: () => void; onStatus: (messa
     try {
       const data = await request('/api/v1/items', {
         method: 'POST',
-        headers: { 'Idempotency-Key': crypto.randomUUID() },
+        headers: { 'Idempotency-Key': createClientId() },
         body: JSON.stringify(payload)
       });
       if (file) {
@@ -741,7 +742,7 @@ function AiPage({ onOpen, onStatus }: { onOpen: (id: string) => void; onStatus: 
     if (!question.trim() || asking) return;
     const current = question;
     setQuestion('');
-    setMessages((previous) => [...previous, { id: crypto.randomUUID(), role: 'user', content: current, createdAt: new Date().toISOString() }]);
+    setMessages((previous) => [...previous, { id: createClientId(), role: 'user', content: current, createdAt: new Date().toISOString() }]);
     setAsking(true);
     try {
       const data = await request('/api/v1/ai/ask', { method: 'POST', body: JSON.stringify({ question: current, conversationId, view: 'all' }) });
