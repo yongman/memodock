@@ -1,44 +1,120 @@
+name: memodock
+
+x-api: &api
+  image: ${COMPOSE_PROJECT_NAME:-memodock}-api:local
+  build:
+    context: .
+    target: api
+  init: true
+  environment: &api-env
+    NODE_ENV: ${NODE_ENV:-development}
+    API_HOST: 0.0.0.0
+    API_PORT: 4000
+    WEB_ORIGIN: ${WEB_ORIGIN:-http://localhost:3000}
+    PUBLIC_APP_ORIGIN: ${PUBLIC_APP_ORIGIN:-http://localhost:3000}
+    DATABASE_URL: postgres://memodock:${POSTGRES_PASSWORD:?Run node scripts/init-env.mjs first}@postgres:5432/memodock
+    SESSION_COOKIE_NAME: ${SESSION_COOKIE_NAME:-memodock_session}
+    SESSION_TTL_DAYS: ${SESSION_TTL_DAYS:-30}
+    PROVIDER_ENCRYPTION_KEY: ${PROVIDER_ENCRYPTION_KEY:-development-provider-secret-change-me}
+    API_TOKEN_SECRET: ${API_TOKEN_SECRET:-development-api-token-secret-change-me}
+    AI_PROVIDER: ${AI_PROVIDER:-none}
+    AI_BASE_URL: ${AI_BASE_URL:-}
+    AI_MODEL: ${AI_MODEL:-}
+    AI_API_KEY: ${AI_API_KEY:-}
+  networks: [backend]
+
 services:
   postgres:
     image: pgvector/pgvector:pg16
+    restart: unless-stopped
     environment:
       POSTGRES_DB: memodock
       POSTGRES_USER: memodock
-      POSTGRES_PASSWORD: memodock
-    ports:
-      - "55432:5432"
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run node scripts/init-env.mjs first}
     volumes:
       - postgres-data:/var/lib/postgresql/data
+    networks: [backend]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U memodock -d memodock"]
+      test: [CMD-SHELL, pg_isready -U memodock -d memodock]
       interval: 5s
       timeout: 3s
       retries: 20
-  api:
-    build:
-      context: .
-      target: api
+
+  minio:
+    image: ${MINIO_IMAGE:-minio/minio@sha256:46b3009bf7041eefbd90bd0d2b38c6ddc24d20a35d609551a1802c558c1c958f}
+    command: server /data --console-address ':9001'
+    restart: unless-stopped
     environment:
-      NODE_ENV: development
-      API_HOST: 0.0.0.0
-      API_PORT: 4000
-      WEB_ORIGIN: http://localhost:3000
-      PUBLIC_APP_ORIGIN: http://localhost:3000
-      DATABASE_URL: postgres://memodock:memodock@postgres:5432/memodock
-      PROVIDER_ENCRYPTION_KEY: ${PROVIDER_ENCRYPTION_KEY:-development-provider-secret-change-me}
-      API_TOKEN_SECRET: ${API_TOKEN_SECRET:-development-api-token-secret-change-me}
-    ports:
-      - "4000:4000"
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY_ID:?Run node scripts/init-env.mjs first}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_ACCESS_KEY:?Run node scripts/init-env.mjs first}
+    volumes:
+      - minio-data:/data
+    networks: [backend]
+    healthcheck:
+      test: [CMD, curl, -f, http://localhost:9000/minio/health/live]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  storage-init:
+    image: ${MC_IMAGE:-minio/mc@sha256:470f5546b596e16c7816b9c3fa7a78ce4076bb73c2c73f7faeec0c8043923123}
+    entrypoint: [/bin/sh, -ec]
+    command:
+      - |
+        mc alias set local http://minio:9000 "$$S3_ACCESS_KEY_ID" "$$S3_SECRET_ACCESS_KEY" >/dev/null
+        mc mb --ignore-existing "local/$$S3_BUCKET"
+        mc anonymous set none "local/$$S3_BUCKET"
+    environment:
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?Run node scripts/init-env.mjs first}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?Run node scripts/init-env.mjs first}
+      S3_BUCKET: ${S3_BUCKET:-memodock}
+    depends_on:
+      minio:
+        condition: service_healthy
+    networks: [backend]
+
+  migrate:
+    <<: *api
+    command: [node, scripts/migrate.mjs]
     depends_on:
       postgres:
         condition: service_healthy
+
+  api:
+    <<: *api
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      storage-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://localhost:4000/healthz').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
   web:
     build:
       context: .
       target: web
+    restart: unless-stopped
     ports:
-      - "3000:80"
+      - "${BIND_ADDRESS:-127.0.0.1}:${WEB_PORT:-3000}:80"
     depends_on:
-      - api
+      api:
+        condition: service_healthy
+    networks: [backend]
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, http://127.0.0.1/healthz]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+networks:
+  backend:
 volumes:
   postgres-data:
+    name: ${COMPOSE_PROJECT_NAME:-memodock}_postgres-data
+  minio-data:
+    name: ${COMPOSE_PROJECT_NAME:-memodock}_minio-data

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { config } from './config.js';
 import { pool } from './db.js';
 import { AppError } from './errors.js';
 import { decryptSecret } from './secrets.js';
@@ -201,10 +202,10 @@ export async function getProviderConfig(ownerId: string): Promise<ProviderConfig
   );
   const row = result.rows[0];
   return {
-    provider: row?.provider ?? 'none',
-    baseUrl: row?.baseUrl ?? null,
-    apiKey: decryptSecret(row?.encryptedApiKey),
-    chatModel: row?.model ?? null,
+    provider: row?.provider ?? config.AI_PROVIDER,
+    baseUrl: row?.baseUrl ?? (config.AI_BASE_URL || null),
+    apiKey: row ? decryptSecret(row.encryptedApiKey) : (config.AI_API_KEY || null),
+    chatModel: row?.model ?? (config.AI_MODEL || null),
     embeddingModel: row?.embeddingModel ?? 'local-hash',
     embeddingVersion: row?.embeddingVersion ?? '1',
     embeddingDimensions: row?.embeddingDimensions ?? EMBEDDING_DIMENSIONS,

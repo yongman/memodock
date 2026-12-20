@@ -18,6 +18,8 @@ type Item = {
   isFavorite: boolean;
   indexStatus?: string;
   indexError?: string | null;
+  aiSummary?: string | null;
+  topics?: string[];
   createdAt: string;
   updatedAt: string;
   snippet?: string;
@@ -42,8 +44,29 @@ type Message = {
   };
 };
 type Revision = { id: string; revisionNumber: number; title: string; body: string; createdAt: string };
-type ItemDetails = { item: Item; revisions: Revision[]; attachments: Array<{ id: string; fileName: string; contentType: string; byteSize: number }> };
-type View = 'inbox' | 'all' | 'favorites' | 'archived' | 'collections' | 'tags' | 'search' | 'ai' | 'settings';
+type ItemDetails = {
+  item: Item;
+  revisions: Revision[];
+  attachments: Array<{ id: string; fileName: string; contentType: string; byteSize: number }>;
+  actionItems?: Array<{ id: string; text: string; status: string }>;
+  entities?: Array<{ id: string; name: string; entityType: string }>;
+};
+type RelatedGroup = { id: string; title: string; body: string; type: string; sourceUrl?: string | null; relationType?: string; score?: number };
+type OrganizationSuggestion = {
+  id: string;
+  baseRevision: number;
+  modelVersion: string;
+  status: string;
+  payload: {
+    summary?: string;
+    tags?: string[];
+    topics?: string[];
+    entities?: Array<{ name: string; entityType?: string }>;
+    actionItems?: string[];
+  };
+};
+type SmartView = { id: string; name: string; description: string; query: Record<string, string>; itemCount?: number };
+type View = 'inbox' | 'all' | 'favorites' | 'archived' | 'collections' | 'tags' | 'smartViews' | 'discover' | 'review' | 'evaluations' | 'search' | 'ai' | 'settings';
 
 const apiBase = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:4000';
 const queueKey = 'memodock-offline-queue';
@@ -169,6 +192,10 @@ function Sidebar({ active, onNavigate, user, onLogout, offline }: {
     </nav>
     <p className="sidebar-label">工作台</p>
     <nav>
+      <button className={active === 'smartViews' ? 'nav-item active' : 'nav-item'} onClick={() => onNavigate('smartViews')}><span>⌁</span>智能视图</button>
+      <button className={active === 'discover' ? 'nav-item active' : 'nav-item'} onClick={() => onNavigate('discover')}><span>✦</span>知识发现</button>
+      <button className={active === 'review' ? 'nav-item active' : 'nav-item'} onClick={() => onNavigate('review')}><span>↻</span>复习队列</button>
+      <button className={active === 'evaluations' ? 'nav-item active' : 'nav-item'} onClick={() => onNavigate('evaluations')}><span>◫</span>AI 评测</button>
       <button className={active === 'search' ? 'nav-item active' : 'nav-item'} onClick={() => onNavigate('search')}><span>⌕</span>全局搜索</button>
       <button className={active === 'ai' ? 'nav-item active' : 'nav-item'} onClick={() => onNavigate('ai')}><span>✧</span>AI 问答</button>
       <button className={active === 'settings' ? 'nav-item active' : 'nav-item'} onClick={() => onNavigate('settings')}><span>⚙</span>设置</button>
@@ -260,10 +287,13 @@ function ItemCard({ item, onOpen, onFavorite }: { item: Item; onOpen: () => void
   </article>;
 }
 
-function ItemDetail({ itemId, onClose, onChanged, onStatus }: { itemId: string; onClose: () => void; onChanged: () => void; onStatus: (message: string) => void }) {
+function ItemDetail({ itemId, onClose, onOpen, onChanged, onStatus }: { itemId: string; onClose: () => void; onOpen: (id: string) => void; onChanged: () => void; onStatus: (message: string) => void }) {
   const [details, setDetails] = useState<ItemDetails | null>(null);
   const [allTags, setAllTags] = useState<Tag[]>([]);
   const [allCollections, setAllCollections] = useState<Collection[]>([]);
+  const [related, setRelated] = useState<{ similar: RelatedGroup[]; related: RelatedGroup[]; duplicates: RelatedGroup[]; backlinks: RelatedGroup[]; outgoing: RelatedGroup[] }>({ similar: [], related: [], duplicates: [], backlinks: [], outgoing: [] });
+  const [suggestions, setSuggestions] = useState<OrganizationSuggestion[]>([]);
+  const [showRelated, setShowRelated] = useState(true);
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [selectedCollections, setSelectedCollections] = useState<string[]>([]);
   const [title, setTitle] = useState('');
@@ -271,20 +301,31 @@ function ItemDetail({ itemId, onClose, onChanged, onStatus }: { itemId: string; 
   const [format, setFormat] = useState('plain');
   const [privacyClass, setPrivacyClass] = useState<Item['privacyClass']>('standard');
   const [saving, setSaving] = useState(false);
-  useEffect(() => {
-    Promise.all([request(`/api/v1/items/${itemId}`), request('/api/v1/tags'), request('/api/v1/collections')])
-      .then(([data, tagData, collectionData]) => {
-        setDetails(data);
-        setAllTags(tagData.tags);
-        setAllCollections(collectionData.collections);
-        setSelectedTags((data.item.tags ?? []).map((tag: Tag) => tag.id));
-        setSelectedCollections((data.item.collections ?? []).map((collection: Collection) => collection.id));
-        setTitle(data.item.title);
-        setBody(data.item.body);
-        setFormat(data.item.contentFormat ?? 'plain');
-        setPrivacyClass(data.item.privacyClass ?? 'standard');
-      }).catch((error) => onStatus(error instanceof Error ? error.message : '读取失败'));
-  }, [itemId]);
+  const loadDetails = async () => {
+    try {
+      const [data, tagData, collectionData, relatedData, suggestionData] = await Promise.all([
+        request(`/api/v1/items/${itemId}`),
+        request('/api/v1/tags'),
+        request('/api/v1/collections'),
+        request(`/api/v1/items/${itemId}/related`),
+        request(`/api/v1/items/${itemId}/organization-suggestions`)
+      ]);
+      setDetails(data);
+      setAllTags(tagData.tags);
+      setAllCollections(collectionData.collections);
+      setRelated(relatedData);
+      setSuggestions(suggestionData.suggestions);
+      setSelectedTags((data.item.tags ?? []).map((tag: Tag) => tag.id));
+      setSelectedCollections((data.item.collections ?? []).map((collection: Collection) => collection.id));
+      setTitle(data.item.title);
+      setBody(data.item.body);
+      setFormat(data.item.contentFormat ?? 'plain');
+      setPrivacyClass(data.item.privacyClass ?? 'standard');
+    } catch (error) {
+      onStatus(error instanceof Error ? error.message : '读取失败');
+    }
+  };
+  useEffect(() => { void loadDetails(); }, [itemId]);
   if (!details) return <div className="detail-panel"><div className="loading-inline">正在打开内容…</div></div>;
   const item = details.item;
   const save = async () => {
@@ -294,6 +335,7 @@ function ItemDetail({ itemId, onClose, onChanged, onStatus }: { itemId: string; 
       await request(`/api/v1/items/${itemId}/tags`, { method: 'PUT', body: JSON.stringify({ tagIds: selectedTags }) });
       await request(`/api/v1/items/${itemId}/collections`, { method: 'PUT', body: JSON.stringify({ collectionIds: selectedCollections }) });
       onStatus('已保存新版本');
+      await loadDetails();
       onChanged();
     } catch (error) {
       onStatus(error instanceof Error ? error.message : '保存失败');
@@ -308,6 +350,53 @@ function ItemDetail({ itemId, onClose, onChanged, onStatus }: { itemId: string; 
     onChanged();
     onClose();
   };
+  const previewOrganization = async () => {
+    try {
+      await request('/api/v1/ai/organize/preview', { method: 'POST', body: JSON.stringify({ itemId }) });
+      await loadDetails();
+      onStatus('已生成整理建议，请确认后写入');
+    } catch (error) {
+      onStatus(error instanceof Error ? error.message : '生成建议失败');
+    }
+  };
+  const commitOrganization = async (suggestion: OrganizationSuggestion) => {
+    try {
+      await request('/api/v1/ai/organize/commit', {
+        method: 'POST',
+        body: JSON.stringify({ suggestionId: suggestion.id, fields: ['summary', 'tags', 'topics', 'entities', 'actionItems'] })
+      });
+      await loadDetails();
+      onChanged();
+      onStatus('已确认 AI 整理建议');
+    } catch (error) {
+      onStatus(error instanceof Error ? error.message : '确认建议失败');
+    }
+  };
+  const rejectOrganization = async (suggestion: OrganizationSuggestion) => {
+    try {
+      await request('/api/v1/ai/organize/reject', { method: 'POST', body: JSON.stringify({ suggestionId: suggestion.id }) });
+      await loadDetails();
+      onStatus('已拒绝整理建议');
+    } catch (error) {
+      onStatus(error instanceof Error ? error.message : '拒绝建议失败');
+    }
+  };
+  const revertOrganization = async (suggestion: OrganizationSuggestion) => {
+    try {
+      await request('/api/v1/ai/organize/revert', { method: 'POST', body: JSON.stringify({ suggestionId: suggestion.id }) });
+      await loadDetails();
+      onChanged();
+      onStatus('已撤销这次整理写入');
+    } catch (error) {
+      onStatus(error instanceof Error ? error.message : '撤销失败');
+    }
+  };
+  const relatedGroups: Array<[string, RelatedGroup[]]> = [
+    ['相似内容', related.similar],
+    ['可能相关', related.related],
+    ['重复内容', related.duplicates],
+    ['反向链接', related.backlinks]
+  ];
   return <aside className="detail-panel">
     <div className="detail-header"><div><span className="eyebrow">CONTENT DETAIL</span><h2>{item.title || '未命名笔记'}</h2></div><button className="close-button" onClick={onClose}>×</button></div>
     <div className="detail-actions"><button className="secondary-button" onClick={() => request(`/api/v1/items/${itemId}/favorite`, { method: 'POST', body: JSON.stringify({ value: !item.isFavorite }) }).then(onChanged)}>{item.isFavorite ? '已收藏' : '收藏'}</button><button className="secondary-button" onClick={() => request(`/api/v1/items/${itemId}/archive`, { method: 'POST', body: JSON.stringify({ archived: item.status !== 'archived' }) }).then(onChanged)}>{item.status === 'archived' ? '移出归档' : '归档'}</button><button className="danger-button" onClick={remove}>删除</button></div>
@@ -321,6 +410,25 @@ function ItemDetail({ itemId, onClose, onChanged, onStatus }: { itemId: string; 
     </div>
     <button className="primary-button wide" disabled={saving} onClick={save}>{saving ? '保存中…' : '保存新版本'}</button>
     {item.sourceUrl && <a className="source-link" href={item.sourceUrl} target="_blank" rel="noreferrer">打开来源 ↗</a>}
+    <section className="history-section organization-suggestion-section">
+      <div className="section-heading compact-heading"><div><div className="section-label">AI 整理</div><small className="muted">摘要、标签、主题、实体和行动项都需要确认后才会写入。</small></div><button className="secondary-button" onClick={previewOrganization}>生成建议</button></div>
+      {suggestions.slice(0, 3).map((suggestion) => <div className="suggestion-card" key={suggestion.id}>
+        <div className="suggestion-card-header"><span className={`suggestion-status ${suggestion.status}`}>{suggestion.status === 'pending' ? '待确认' : suggestion.status === 'accepted' ? '已写入' : suggestion.status === 'rejected' ? '已拒绝' : '已撤销'}</span><small>模型 {suggestion.modelVersion}</small></div>
+        <p>{suggestion.payload.summary || '没有摘要建议'}</p>
+        <div className="tag-row">{(suggestion.payload.tags ?? []).map((tag) => <span className="tag" key={tag}>#{tag}</span>)}</div>
+        {suggestion.status === 'pending' && <div className="suggestion-actions"><button className="primary-button" onClick={() => commitOrganization(suggestion)}>确认写入</button><button className="secondary-button" onClick={() => rejectOrganization(suggestion)}>拒绝</button></div>}
+        {suggestion.status === 'accepted' && <button className="link-button" onClick={() => revertOrganization(suggestion)}>撤销这次写入</button>}
+      </div>)}
+      {suggestions.length === 0 && <p className="muted small-copy">还没有建议，点击“生成建议”开始。</p>}
+    </section>
+    {item.aiSummary && <section className="history-section"><div className="section-label">已确认摘要</div><p className="detail-summary">{item.aiSummary}</p></section>}
+    {details.entities?.length ? <section className="history-section"><div className="section-label">实体页</div><div className="tag-row">{details.entities.map((entity) => <span className="tag entity-tag" key={entity.id}>{entity.name}</span>)}</div></section> : null}
+    {details.actionItems?.length ? <section className="history-section"><div className="section-label">行动项</div><div className="action-list">{details.actionItems.map((action) => <div className="action-row" key={action.id}><span className={action.status === 'done' ? 'action-done' : ''}>{action.text}</span><small>{action.status}</small></div>)}</div></section> : null}
+    <section className="history-section">
+      <div className="section-heading compact-heading"><div className="section-label">相关内容</div><button className="link-button" onClick={() => setShowRelated((value) => !value)}>{showRelated ? '关闭侧栏' : '展开'}</button></div>
+      {showRelated && relatedGroups.map(([label, entries]) => entries.length ? <div className="related-group" key={label}><div className="section-label">{label}</div>{entries.map((entry) => <button className="related-row" key={`${label}-${entry.id}`} onClick={() => onOpen(entry.id)}><span>{entry.title || '未命名笔记'}</span><small>{entry.sourceUrl || entry.relationType || '回到原文'}</small></button>)}</div> : null)}
+      {showRelated && !relatedGroups.some(([, entries]) => entries.length) && <p className="muted small-copy">暂时没有可展示的相关内容。</p>}
+    </section>
     <section className="history-section"><div className="section-label">版本历史 · {details.revisions.length}</div>{details.revisions.slice(0, 8).map((revision) => <div className="revision-row" key={revision.id}><span>v{revision.revisionNumber}</span><span>{new Date(revision.createdAt).toLocaleString('zh-CN')}</span><button className="link-button" onClick={() => { setTitle(revision.title); setBody(revision.body); }}>恢复到草稿</button></div>)}</section>
     {details.attachments.length > 0 && <section className="history-section"><div className="section-label">附件</div>{details.attachments.map((attachment) => <a className="attachment-row" key={attachment.id} href={`${apiBase}/api/v1/attachments/${attachment.id}/download`} target="_blank" rel="noreferrer">{attachment.fileName}<span>{Math.round(attachment.byteSize / 1024)} KB</span></a>)}</section>}
   </aside>;
@@ -399,6 +507,209 @@ function OrganizationPage({ kind, onStatus }: { kind: 'collections' | 'tags'; on
     <form className="inline-create" onSubmit={create}><input required value={name} onChange={(event) => setName(event.target.value)} placeholder={kind === 'collections' ? '新集合名称' : '新标签名称'} />{kind === 'collections' && <input value={description} onChange={(event) => setDescription(event.target.value)} placeholder="一句描述（可选）" />}<button type="submit">创建</button></form>
     <div className="organization-list">{entries.map((entry) => <div className="organization-row" key={entry.id}><span className="organization-icon">{kind === 'collections' ? '▤' : '#'}</span><div><strong>{entry.name}</strong>{kind === 'collections' && <small>{(entry as Collection).description || '暂无描述'}</small>}</div><span className="count">{entry.itemCount ?? 0} 条</span></div>)}</div>
     {!entries.length && <div className="empty-state compact"><strong>还没有{kind === 'collections' ? '集合' : '标签'}</strong><p>创建一个轻量入口，后续可以从内容详情里关联。</p></div>}
+  </div>;
+}
+
+function SmartViewsPage({ onOpen, onStatus }: { onOpen: (id: string) => void; onStatus: (message: string) => void }) {
+  const [views, setViews] = useState<SmartView[]>([]);
+  const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
+  const [tags, setTags] = useState<Tag[]>([]);
+  const [collections, setCollections] = useState<Collection[]>([]);
+  const [query, setQuery] = useState({ q: '', type: '', sourceDomain: '', after: '', before: '', in: 'all', tagId: '', collectionId: '' });
+  const [items, setItems] = useState<Item[]>([]);
+  const [selected, setSelected] = useState<SmartView | null>(null);
+  const load = async () => {
+    try {
+      const data = await request('/api/v1/smart-views');
+      setViews(data.views);
+    } catch (error) {
+      onStatus(error instanceof Error ? error.message : '读取智能视图失败');
+    }
+  };
+  useEffect(() => {
+    void load();
+    Promise.all([request('/api/v1/tags'), request('/api/v1/collections')])
+      .then(([tagData, collectionData]) => {
+        setTags(tagData.tags);
+        setCollections(collectionData.collections);
+      })
+      .catch(() => undefined);
+  }, []);
+  const create = async (event: FormEvent) => {
+    event.preventDefault();
+    try {
+      await request('/api/v1/smart-views', {
+        method: 'POST',
+        body: JSON.stringify({
+          name,
+          description,
+          query: Object.fromEntries(Object.entries(query).filter(([, value]) => value))
+        })
+      });
+      setName('');
+      setDescription('');
+      await load();
+      onStatus('智能视图已保存');
+    } catch (error) {
+      onStatus(error instanceof Error ? error.message : '保存智能视图失败');
+    }
+  };
+  const openView = async (view: SmartView) => {
+    try {
+      const data = await request(`/api/v1/smart-views/${view.id}/items`);
+      setSelected(view);
+      setItems(data.items);
+    } catch (error) {
+      onStatus(error instanceof Error ? error.message : '读取视图内容失败');
+    }
+  };
+  const remove = async (view: SmartView) => {
+    try {
+      await request(`/api/v1/smart-views/${view.id}`, { method: 'DELETE' });
+      if (selected?.id === view.id) {
+        setSelected(null);
+        setItems([]);
+      }
+      await load();
+      onStatus('智能视图已删除');
+    } catch (error) {
+      onStatus(error instanceof Error ? error.message : '删除智能视图失败');
+    }
+  };
+  return <div className="page-body">
+    <div className="page-heading"><div><p className="eyebrow">SMART VIEWS / SAVED SEARCHES</p><h1>智能视图</h1><p className="muted">保存 tag、type、source、时间范围和 Inbox 范围的动态检索条件。</p></div></div>
+    <section className="settings-card smart-view-builder">
+      <div className="section-label">保存搜索条件</div>
+      <form onSubmit={create}>
+        <div className="inline-create"><input required value={name} onChange={(event) => setName(event.target.value)} placeholder="视图名称，例如“最近的网页剪藏”" /><input value={description} onChange={(event) => setDescription(event.target.value)} placeholder="一句描述（可选）" /><button type="submit">保存</button></div>
+        <div className="filter-grid"><input value={query.q} onChange={(event) => setQuery({ ...query, q: event.target.value })} placeholder="关键词" /><select value={query.in} onChange={(event) => setQuery({ ...query, in: event.target.value })}><option value="all">全部内容</option><option value="inbox">Inbox</option><option value="favorites">收藏</option><option value="archived">归档</option></select><select value={query.type} onChange={(event) => setQuery({ ...query, type: event.target.value })}><option value="">全部类型</option><option value="note">文字</option><option value="link">链接</option><option value="clip">剪藏</option><option value="image">图片</option><option value="file">文件</option></select><select value={query.tagId} onChange={(event) => setQuery({ ...query, tagId: event.target.value })}><option value="">全部标签</option>{tags.map((tag) => <option value={tag.id} key={tag.id}>#{tag.name}</option>)}</select><select value={query.collectionId} onChange={(event) => setQuery({ ...query, collectionId: event.target.value })}><option value="">全部集合</option>{collections.map((collection) => <option value={collection.id} key={collection.id}>{collection.name}</option>)}</select><input value={query.sourceDomain} onChange={(event) => setQuery({ ...query, sourceDomain: event.target.value })} placeholder="来源域名" /><input type="date" value={query.after} onChange={(event) => setQuery({ ...query, after: event.target.value })} /><input type="date" value={query.before} onChange={(event) => setQuery({ ...query, before: event.target.value })} /></div>
+      </form>
+    </section>
+    <section className="library-section"><div className="section-heading"><div><p className="eyebrow">SAVED SEARCHES</p><h2>{views.length} 个视图</h2></div></div><div className="organization-list">{views.map((view) => <div className="organization-row smart-view-row" key={view.id}><button className="smart-view-main" onClick={() => openView(view)}><span className="organization-icon">⌁</span><div><strong>{view.name}</strong><small>{view.description || JSON.stringify(view.query)}</small></div></button><button className="danger-button" onClick={() => remove(view)}>删除</button></div>)}</div>{selected && <div className="smart-view-results"><div className="section-heading"><div><div className="section-label">{selected.name}</div><h2>{items.length} 条结果</h2></div></div><div className="item-grid">{items.map((item) => <ItemCard key={item.id} item={item} onOpen={() => onOpen(item.id)} onFavorite={() => undefined} />)}</div></div>}{!views.length && <div className="empty-state compact"><strong>还没有智能视图</strong><p>把常用的过滤条件保存下来，后续内容会动态进入。</p></div>}</section>
+  </div>;
+}
+
+function DiscoveryPage({ onOpen, onStatus }: { onOpen: (id: string) => void; onStatus: (message: string) => void }) {
+  const [data, setData] = useState<{ topics: Array<{ topic: string; count: number }>; tags: Array<{ name: string; count: number }>; timeline: Array<{ day: string; count: number; items: Array<{ id: string; title: string }> }> }>({ topics: [], tags: [], timeline: [] });
+  useEffect(() => {
+    request('/api/v1/discovery/overview').then(setData).catch((error) => onStatus(error instanceof Error ? error.message : '读取知识发现失败'));
+  }, []);
+  return <div className="page-body">
+    <div className="page-heading"><div><p className="eyebrow">DISCOVERY / TOPICS + TIMELINE</p><h1>知识发现</h1><p className="muted">从已确认的主题、标签和时间线回看知识库的变化。</p></div></div>
+    <div className="discovery-grid"><section className="settings-card"><div className="section-label">主题综述</div><div className="topic-cloud">{data.topics.map((topic) => <span className="topic-bubble" key={topic.topic} style={{ fontSize: `${12 + Math.min(topic.count * 2, 12)}px` }}>{topic.topic}<small>{topic.count}</small></span>)}</div>{!data.topics.length && <p className="muted small-copy">确认 AI 整理建议后，这里会出现主题。</p>}</section><section className="settings-card"><div className="section-label">标签分布</div><div className="organization-list compact-list">{data.tags.map((tag) => <div className="organization-row" key={tag.name}><strong>#{tag.name}</strong><span className="count">{tag.count} 条</span></div>)}</div></section></div>
+    <section className="settings-card timeline-card"><div className="section-label">时间线</div><div className="timeline-list">{data.timeline.map((day) => <div className="timeline-row" key={day.day}><div className="timeline-date">{new Date(day.day).toLocaleDateString('zh-CN')}</div><div><strong>{day.count} 条内容</strong><div className="timeline-items">{day.items.slice(0, 4).map((item) => <button className="link-button" key={item.id} onClick={() => onOpen(item.id)}>{item.title || '未命名笔记'}</button>)}</div></div></div>)}</div></section>
+  </div>;
+}
+
+function ReviewPage({ onOpen, onStatus }: { onOpen: (id: string) => void; onStatus: (message: string) => void }) {
+  const [queue, setQueue] = useState<Array<{ id: string; itemId: string; title: string; body: string; queueType: string; highlights: Array<{ quote: string }> }>>([]);
+  const load = async () => {
+    try {
+      const data = await request('/api/v1/review/queue?limit=50');
+      setQueue(data.queue);
+    } catch (error) {
+      onStatus(error instanceof Error ? error.message : '读取复习队列失败');
+    }
+  };
+  useEffect(() => { void load(); }, []);
+  const build = async () => {
+    try {
+      const data = await request('/api/v1/review/queue/build', { method: 'POST', body: JSON.stringify({ queueType: 'review' }) });
+      await load();
+      onStatus(`已加入 ${data.queued} 条可复习内容`);
+    } catch (error) {
+      onStatus(error instanceof Error ? error.message : '生成复习队列失败');
+    }
+  };
+  const complete = async (id: string) => {
+    await request(`/api/v1/review/queue/${id}/complete`, { method: 'POST' });
+    await load();
+  };
+  const snooze = async (id: string) => {
+    await request(`/api/v1/review/queue/${id}/snooze`, { method: 'POST', body: JSON.stringify({ days: 1 }) });
+    await load();
+  };
+  return <div className="page-body">
+    <div className="page-heading"><div><p className="eyebrow">REVIEW / HIGHLIGHTS + FAVORITES</p><h1>复习队列</h1><p className="muted">把高亮和收藏变成可选的回看节奏，完成状态由你控制。</p></div><button className="secondary-button" onClick={build}>生成队列</button></div>
+    <div className="review-list">{queue.map((entry) => <article className="review-card" key={entry.id}><div><div className="section-label">{entry.queueType}</div><h3>{entry.title || '未命名笔记'}</h3><p>{entry.highlights?.[0]?.quote || entry.body.slice(0, 220)}</p></div><div className="review-actions"><button className="link-button" onClick={() => onOpen(entry.itemId)}>打开原文</button><button className="secondary-button" onClick={() => snooze(entry.id)}>明天再看</button><button className="primary-button" onClick={() => complete(entry.id)}>完成</button></div></article>)}{!queue.length && <div className="empty-state"><strong>复习队列为空</strong><p>点击“生成队列”，从收藏和高亮中创建一组可选复习内容。</p></div>}</div>
+  </div>;
+}
+
+function EvaluationsPage({ onStatus }: { onStatus: (message: string) => void }) {
+  const [sets, setSets] = useState<Array<{ id: string; name: string; description: string; questionCount: number }>>([]);
+  const [setName, setSetName] = useState('');
+  const [selectedSet, setSelectedSet] = useState('');
+  const [question, setQuestion] = useState('');
+  const [runId, setRunId] = useState('');
+  const [metrics, setMetrics] = useState<Record<string, number | null> | null>(null);
+  const [importFile, setImportFile] = useState<File | null>(null);
+  const load = async () => {
+    try {
+      const data = await request('/api/v1/evaluations/sets');
+      setSets(data.sets);
+      if (!selectedSet && data.sets[0]) setSelectedSet(data.sets[0].id);
+    } catch (error) {
+      onStatus(error instanceof Error ? error.message : '读取评测集失败');
+    }
+  };
+  useEffect(() => { void load(); }, []);
+  const createSet = async (event: FormEvent) => {
+    event.preventDefault();
+    try {
+      await request('/api/v1/evaluations/sets', { method: 'POST', body: JSON.stringify({ name: setName }) });
+      setSetName('');
+      await load();
+      onStatus('评测集已保存');
+    } catch (error) {
+      onStatus(error instanceof Error ? error.message : '创建评测集失败');
+    }
+  };
+  const addQuestion = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!selectedSet || !question.trim()) return;
+    try {
+      await request(`/api/v1/evaluations/sets/${selectedSet}/questions`, { method: 'POST', body: JSON.stringify({ question }) });
+      setQuestion('');
+      await load();
+      onStatus('问题已加入评测集');
+    } catch (error) {
+      onStatus(error instanceof Error ? error.message : '加入问题失败');
+    }
+  };
+  const run = async () => {
+    if (!selectedSet) return;
+    try {
+      const data = await request('/api/v1/evaluations/runs', { method: 'POST', body: JSON.stringify({ setId: selectedSet }) });
+      setRunId(data.runId);
+      setMetrics(data.metrics);
+      onStatus('评测运行完成');
+    } catch (error) {
+      onStatus(error instanceof Error ? error.message : '运行评测失败');
+    }
+  };
+  const importSet = async () => {
+    if (!importFile) return;
+    try {
+      const parsed = JSON.parse(await importFile.text()) as unknown;
+      const imported = Array.isArray(parsed)
+        ? { name: importFile.name.replace(/\.json$/i, ''), description: '', questions: parsed }
+        : parsed as { name?: string; description?: string; questions?: unknown[] };
+      await request('/api/v1/evaluations/sets/import', {
+        method: 'POST',
+        body: JSON.stringify({ name: imported.name ?? importFile.name.replace(/\.json$/i, ''), description: imported.description ?? '', questions: imported.questions ?? [] })
+      });
+      setImportFile(null);
+      await load();
+      onStatus('个人问题集已导入');
+    } catch (error) {
+      onStatus(error instanceof Error ? error.message : '导入问题集失败');
+    }
+  };
+  return <div className="page-body">
+    <div className="page-heading"><div><p className="eyebrow">EVALUATION / RECALL + CITATIONS</p><h1>AI 评测</h1><p className="muted">导入个人问题集并记录 Recall@10、引用正确率、拒答率、延迟和检索通道。</p></div></div>
+    <section className="settings-card"><div className="section-label">评测集</div><form className="inline-create" onSubmit={createSet}><input required value={setName} onChange={(event) => setSetName(event.target.value)} placeholder="例如：项目决策集" /><button type="submit">创建</button></form><div className="evaluation-set-list">{sets.map((entry) => <button className={selectedSet === entry.id ? 'evaluation-set selected' : 'evaluation-set'} key={entry.id} onClick={() => setSelectedSet(entry.id)}><strong>{entry.name}</strong><small>{entry.questionCount} 个问题</small></button>)}</div></section>
+    <section className="settings-card"><div className="section-label">添加个人问题</div><form onSubmit={addQuestion}><textarea value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="输入一个应该能从知识库回答的问题" /><button className="primary-button" type="submit">加入当前评测集</button></form><div className="evaluation-import"><label className="import-drop">导入 JSON 问题集<input type="file" accept=".json,application/json" onChange={(event) => setImportFile(event.target.files?.[0] ?? null)} /></label>{importFile && <button className="secondary-button" onClick={importSet}>导入 {importFile.name}</button>}</div><div className="evaluation-actions"><button className="secondary-button" onClick={run} disabled={!selectedSet}>运行评测</button>{runId && <a className="secondary-button" href={`${apiBase}/api/v1/evaluations/runs/${runId}/export`}>导出结果 CSV</a>}</div>{metrics && <div className="metric-grid"><div><strong>{(Number(metrics.recallAt10 ?? 0) * 100).toFixed(1)}%</strong><small>Recall@10</small></div><div><strong>{metrics.citationAccuracy === null ? '未设定' : `${(Number(metrics.citationAccuracy) * 100).toFixed(1)}%`}</strong><small>引用正确率</small></div><div><strong>{(Number(metrics.abstentionRate ?? 0) * 100).toFixed(1)}%</strong><small>无答案拒答率</small></div><div><strong>{Math.round(Number(metrics.latencyMs ?? 0))} ms</strong><small>平均延迟</small></div></div>}</section>
   </div>;
 }
 
@@ -542,7 +853,7 @@ function App({ user, onLogout, onAccountDeleted }: { user: User; onLogout: () =>
   const [offline, setOffline] = useState(!navigator.onLine);
 
   const loadItems = async () => {
-    if (['collections', 'tags', 'search', 'ai', 'settings'].includes(active)) return;
+    if (['collections', 'tags', 'smartViews', 'discover', 'review', 'evaluations', 'search', 'ai', 'settings'].includes(active)) return;
     try {
       const data = await request(`/api/v1/items?view=${active}`);
       setItems(data.items);
@@ -569,6 +880,10 @@ function App({ user, onLogout, onAccountDeleted }: { user: User; onLogout: () =>
   const page = useMemo(() => {
     if (active === 'search') return <SearchPage onOpen={setSelectedId} onStatus={setStatus} />;
     if (active === 'collections' || active === 'tags') return <OrganizationPage kind={active} onStatus={setStatus} />;
+    if (active === 'smartViews') return <SmartViewsPage onOpen={setSelectedId} onStatus={setStatus} />;
+    if (active === 'discover') return <DiscoveryPage onOpen={setSelectedId} onStatus={setStatus} />;
+    if (active === 'review') return <ReviewPage onOpen={setSelectedId} onStatus={setStatus} />;
+    if (active === 'evaluations') return <EvaluationsPage onStatus={setStatus} />;
     if (active === 'ai') return <AiPage onOpen={setSelectedId} onStatus={setStatus} />;
     if (active === 'settings') return <SettingsPage user={user} onStatus={setStatus} onDeleted={onAccountDeleted} />;
     const titles: Record<string, [string, string]> = {
@@ -583,7 +898,7 @@ function App({ user, onLogout, onAccountDeleted }: { user: User; onLogout: () =>
   return <div className="app-shell">
     <Sidebar active={active} onNavigate={(view) => { setActive(view); setSelectedId(null); }} user={user} onLogout={onLogout} offline={offline} />
     <main className="content">{page}</main>
-    {selectedId && <ItemDetail itemId={selectedId} onClose={() => setSelectedId(null)} onChanged={loadItems} onStatus={setStatus} />}
+    {selectedId && <ItemDetail itemId={selectedId} onClose={() => setSelectedId(null)} onOpen={setSelectedId} onChanged={loadItems} onStatus={setStatus} />}
     {status && <button className="toast" onClick={() => setStatus('')}>{status}<span>×</span></button>}
   </div>;
 }

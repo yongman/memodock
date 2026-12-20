@@ -10,6 +10,8 @@ const migrationsDir = path.resolve('db/migrations');
 try {
   const client = await pool.connect();
   try {
+    // Serialize concurrent deployment/manual migration runners on this database.
+    await client.query('SELECT pg_advisory_lock(741274)');
     await client.query('CREATE TABLE IF NOT EXISTS schema_migrations (filename text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())');
     const applied = new Set((await client.query('SELECT filename FROM schema_migrations')).rows.map((row) => row.filename));
     const files = (await readdir(migrationsDir)).filter((file) => file.endsWith('.sql')).sort();
@@ -29,6 +31,7 @@ try {
     }
     console.log('Database migrations are up to date.');
   } finally {
+    await client.query('SELECT pg_advisory_unlock(741274)');
     client.release();
   }
 } finally {
