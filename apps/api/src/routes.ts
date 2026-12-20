@@ -9,6 +9,16 @@ import { createLocalEmbedding, normalizeSearchText, vectorLiteral } from './embe
 import { AppError } from './errors.js';
 import { createSession, destroySession, hashPassword, requireUser, verifyPassword } from './auth.js';
 import {
+  allowedOllamaHosts,
+  assertProviderUrlSafe,
+  createCsrfToken,
+  csrfTokensMatch,
+  encryptProviderKey,
+  isActiveContentType,
+  safeAttachmentContentType,
+  safeAttachmentFilename
+} from './security.js';
+import {
   applySiteTemplate,
   contentHash as mediaContentHash,
   splitMediaText,
@@ -117,7 +127,8 @@ const siteTemplateSchema = z.object({
   enabled: z.boolean().default(true)
 });
 
-function setSessionCookie(reply: FastifyReply, token: string) {
+function setSessionCookies(reply: FastifyReply, token: string) {
+  const csrfToken = createCsrfToken();
   reply.setCookie(config.SESSION_COOKIE_NAME, token, {
     httpOnly: true,
     sameSite: 'lax',
@@ -125,6 +136,14 @@ function setSessionCookie(reply: FastifyReply, token: string) {
     path: '/',
     maxAge: config.SESSION_TTL_DAYS * 24 * 60 * 60
   });
+  reply.setCookie(config.CSRF_COOKIE_NAME, csrfToken, {
+    httpOnly: false,
+    sameSite: 'lax',
+    secure: config.NODE_ENV === 'production',
+    path: '/',
+    maxAge: config.SESSION_TTL_DAYS * 24 * 60 * 60
+  });
+  return csrfToken;
 }
 
 function normalizedSource(sourceUrl?: string) {
@@ -421,6 +440,17 @@ async function insertMediaChunks(
 }
 
 export async function registerRoutes(app: FastifyInstance) {
+  app.addHook('preHandler', async (request) => {
+    if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method)) return;
+    if (!request.url.startsWith('/api/v1/')) return;
+    if (request.url.startsWith('/api/v1/auth/register') || request.url.startsWith('/api/v1/auth/login')) return;
+    const received = request.headers['x-csrf-token'];
+    const receivedToken = Array.isArray(received) ? received[0] : received;
+    if (!csrfTokensMatch(request.cookies[config.CSRF_COOKIE_NAME], receivedToken)) {
+      throw new AppError('csrf_invalid', 'A valid CSRF token is required for this request', 403);
+    }
+  });
+
   app.get('/healthz', async (_request, reply) => {
     try {
       await pool.query('SELECT 1');
@@ -442,8 +472,8 @@ export async function registerRoutes(app: FastifyInstance) {
       );
       const user = result.rows[0];
       const token = await createSession(user.id);
-      setSessionCookie(reply, token);
-      return reply.status(201).send({ user });
+      const csrfToken = setSessionCookies(reply, token);
+      return reply.status(201).send({ user, csrfToken });
     } catch (error: any) {
       if (error?.code === '23505') throw new AppError('email_taken', 'An account with this email already exists', 409);
       throw error;
@@ -462,17 +492,31 @@ export async function registerRoutes(app: FastifyInstance) {
       throw new AppError('invalid_credentials', 'Email or password is incorrect', 401);
     }
     const token = await createSession(user.id);
-    setSessionCookie(reply, token);
-    return { user: { id: user.id, email: user.email, displayName: user.displayName } };
+    const csrfToken = setSessionCookies(reply, token);
+    return { user: { id: user.id, email: user.email, displayName: user.displayName }, csrfToken };
   });
 
   app.post('/api/v1/auth/logout', async (request, reply) => {
     await destroySession(request.cookies[config.SESSION_COOKIE_NAME]);
     reply.clearCookie(config.SESSION_COOKIE_NAME, { path: '/' });
+    reply.clearCookie(config.CSRF_COOKIE_NAME, { path: '/' });
     return reply.status(204).send();
   });
 
-  app.get('/api/v1/auth/me', async (request) => ({ user: await requireUser(request) }));
+  app.get('/api/v1/auth/me', async (request, reply) => {
+    const user = await requireUser(request);
+    const csrfToken = request.cookies[config.CSRF_COOKIE_NAME] ?? createCsrfToken();
+    if (!request.cookies[config.CSRF_COOKIE_NAME]) {
+      reply.setCookie(config.CSRF_COOKIE_NAME, csrfToken, {
+        httpOnly: false,
+        sameSite: 'lax',
+        secure: config.NODE_ENV === 'production',
+        path: '/',
+        maxAge: config.SESSION_TTL_DAYS * 24 * 60 * 60
+      });
+    }
+    return { user, csrfToken };
+  });
 
   app.get('/api/v1/site-templates', async (request) => {
     const user = await requireUser(request);
@@ -1556,12 +1600,14 @@ export async function registerRoutes(app: FastifyInstance) {
     if (!file) throw new AppError('file_required', 'Choose a file to attach', 400);
     const data = await file.toBuffer();
     if (data.byteLength > 25 * 1024 * 1024) throw new AppError('file_too_large', 'Files must be 25 MB or smaller', 413);
+    const fileName = safeAttachmentFilename(file.filename);
+    const contentType = safeAttachmentContentType(file.mimetype, fileName, data);
     const result = await pool.query(
       `INSERT INTO attachments (item_id, owner_id, storage_key, file_name, content_type, byte_size, data)
        VALUES ($1, $2, $3, $4, $5, $6, $7)
        RETURNING id, file_name AS "fileName", content_type AS "contentType", byte_size AS "byteSize",
                  created_at AS "createdAt"`,
-      [itemId, user.id, `db:${randomUUID()}`, file.filename.slice(0, 255), file.mimetype, data.byteLength, data]
+      [itemId, user.id, `db:${randomUUID()}`, fileName, contentType, data.byteLength, data]
     );
     await pool.query(`UPDATE knowledge_items SET index_status = 'pending' WHERE id = $1 AND owner_id = $2`, [itemId, user.id]);
     return reply.status(201).send({ attachment: result.rows[0] });
@@ -1577,9 +1623,13 @@ export async function registerRoutes(app: FastifyInstance) {
     );
     const attachment = result.rows[0];
     if (!attachment?.data) throw new AppError('attachment_not_found', 'Attachment was not found', 404);
+    const fileName = safeAttachmentFilename(attachment.fileName);
+    const activeContent = isActiveContentType(attachment.contentType, fileName);
+    const encodedFileName = encodeURIComponent(fileName).replace(/['()*]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`);
     return reply
-      .header('content-type', attachment.contentType)
-      .header('content-disposition', `inline; filename="${attachment.fileName.replace(/["\\]/g, '')}"`)
+      .header('content-type', activeContent ? 'application/octet-stream' : attachment.contentType)
+      .header('x-content-type-options', 'nosniff')
+      .header('content-disposition', `attachment; filename="${fileName}"; filename*=UTF-8''${encodedFileName}`)
       .send(attachment.data);
   });
 
@@ -2451,6 +2501,10 @@ export async function registerRoutes(app: FastifyInstance) {
       apiKey: z.string().max(500).optional(),
       isDefault: z.boolean().default(true)
     }).parse(request.body);
+    if (input.baseUrl) {
+      await assertProviderUrlSafe(input.baseUrl, providerName, { allowedPrivateHosts: providerName === 'ollama' ? allowedOllamaHosts() : [] });
+    }
+    const encryptedApiKey = input.apiKey ? encryptProviderKey(input.apiKey) : '';
     const result = await pool.query(
       `INSERT INTO provider_settings (owner_id, provider, base_url, model, encrypted_api_key, is_default)
        VALUES ($1, $2, $3, $4, NULLIF($5, ''), $6)
@@ -2461,7 +2515,7 @@ export async function registerRoutes(app: FastifyInstance) {
          is_default = EXCLUDED.is_default
        RETURNING provider, base_url AS "baseUrl", model, is_default AS "isDefault",
                  (encrypted_api_key IS NOT NULL AND encrypted_api_key <> '') AS "hasApiKey"`,
-      [user.id, providerName, input.baseUrl ?? null, input.model ?? null, input.apiKey ?? '', input.isDefault]
+      [user.id, providerName, input.baseUrl ?? null, input.model ?? null, encryptedApiKey, input.isDefault]
     );
     if (input.isDefault) {
       await pool.query(`UPDATE provider_settings SET is_default = false WHERE owner_id = $1 AND provider <> $2`, [user.id, providerName]);

@@ -10,7 +10,10 @@ export const envSchema = z.object({
   AI_BASE_URL: z.string().url().or(z.literal('')).default(''),
   AI_MODEL: z.string().default(''),
   AI_API_KEY: z.string().default(''),
+  PROVIDER_ENCRYPTION_KEY: z.string().regex(/^[0-9a-fA-F]{64}$/).or(z.literal('')).default(''),
+  OLLAMA_ALLOWED_HOSTS: z.string().default(''),
   SESSION_COOKIE_NAME: z.string().min(1).default('memodock_session'),
+  CSRF_COOKIE_NAME: z.string().min(1).default('memodock_csrf'),
   SESSION_TTL_DAYS: z.coerce.number().int().positive().default(30)
 }).superRefine((env, ctx) => {
   if (env.AI_PROVIDER !== 'none' && !env.AI_MODEL.trim()) {

@@ -1,11 +1,17 @@
 import { captureToFormData } from "./capture.js";
 
 const API_BASE = (window.MEMODOCK_API_BASE || "").replace(/\/$/, "");
+let csrfToken = "";
 
 async function request(path, options = {}) {
+  const headers = new Headers(options.headers);
+  if (options.method && !["GET", "HEAD", "OPTIONS"].includes(options.method.toUpperCase()) && csrfToken) {
+    headers.set("x-csrf-token", csrfToken);
+  }
   const response = await fetch(`${API_BASE}${path}`, {
     credentials: "include",
-    ...options
+    ...options,
+    headers
   });
   if (!response.ok) {
     let detail = `服务端返回 ${response.status}`;
@@ -16,7 +22,9 @@ async function request(path, options = {}) {
     throw new Error(detail);
   }
   if (response.status === 204) return null;
-  return response.json();
+  const data = await response.json();
+  if (data?.csrfToken) csrfToken = data.csrfToken;
+  return data;
 }
 
 export async function syncCapture(capture) {
