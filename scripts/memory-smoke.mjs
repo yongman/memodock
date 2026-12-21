@@ -1,8 +1,60 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { chromium } from 'playwright-core';
 
 const baseURL = process.env.SMOKE_BASE_URL ?? 'http://localhost:3000';
+
+async function editExpandedNote(page, csrfToken) {
+  const created = await page.request.post('/api/v1/items', {
+    headers: { 'x-csrf-token': csrfToken }, data: { title: 'Short note', body: 'Short' }
+  });
+  assert.equal(created.status(), 201);
+  const { item: { id } } = await created.json();
+  const body = '中文笔记内容。'.repeat(50_000);
+  const token = await page.locator('.copy-token-box code').innerText();
+  const client = new Client({ name: 'editor-smoke', version: '1.0' });
+  try {
+    await client.connect(new StreamableHTTPClientTransport(new URL('/api/v1/mcp', baseURL), {
+      requestInit: { headers: { authorization: `Bearer ${token}` } }
+    }));
+    const result = await client.callTool({ name: 'update_note', arguments: { id, body } });
+    assert.ok(!result.isError);
+  } finally {
+    await client.close();
+  }
+
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.getByRole('button', { name: '打开Short note', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  const edit = dialog.getByRole('button', { name: '编辑', exact: true });
+  const path = `/api/v1/items/${id}`;
+  async function save() {
+    const [response] = await Promise.all([
+      page.waitForResponse(res => res.request().method() === 'PATCH' && new URL(res.url()).pathname === path),
+      dialog.getByRole('button', { name: '保存新版本' }).click()
+    ]);
+    assert.equal(response.status(), 200);
+    await edit.waitFor();
+    return response.request().postDataJSON();
+  }
+  await edit.click();
+  await dialog.getByLabel('标题', { exact: true }).fill('Renamed');
+  assert.deepEqual(Object.keys(await save()), ['title']);
+  await edit.click();
+  const editor = dialog.locator('textarea.detail-editor');
+  assert.ok((await editor.inputValue()) === body);
+  await editor.press('Control+End');
+  await page.keyboard.insertText('📚');
+  assert.deepEqual(Object.keys(await save()), ['body']);
+  const { item, revisions } = await (await page.request.get(path)).json();
+  assert.equal(item.title, 'Renamed');
+  assert.ok(item.body === body + '📚');
+  assert.equal(revisions.length, 4);
+  await dialog.getByRole('button', { name: '关闭内容详情' }).click();
+}
+
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
 try {
   const page = await browser.newPage({ baseURL });
@@ -24,6 +76,9 @@ try {
     await page.getByLabel('Token 名称').fill('Test agent');
     await click('创建 Token');
     await visible('Test agent');
+    await editExpandedNote(page, csrfToken);
+    await click('设置');
+    await page.getByRole('tab', { name: '开放 API Token' }).click();
     await click('撤销');
     await visible('还没有创建 API Token。');
 
@@ -59,7 +114,7 @@ try {
     });
     assert.equal(cleanup.status(), 204);
   }
-  console.log('PASS: MCP token management, desktop and mobile agent memory management');
+  console.log('PASS: MCP token management, editing an expanded note, desktop and mobile agent memory management');
 } finally {
   await browser.close();
 }

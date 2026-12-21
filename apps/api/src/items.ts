@@ -8,6 +8,9 @@ import { getPrivacyPolicy, normalizePrivacyClass, type PrivacyClass, type Privac
 import { createEmbeddingForProvider } from './providers.js';
 
 export const noteBodyLimit = 1_000_000;
+// A supplementary code point can occupy two six-byte JSON escapes. Allow room for metadata and RPC framing.
+export const noteRequestByteLimit = 12 * noteBodyLimit + 64 * 1024;
+
 const itemFields = z.object({
   title: z.string().trim().max(240),
   body: z.string().max(noteBodyLimit),

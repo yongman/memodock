@@ -8,7 +8,8 @@ import { pool } from './db.js';
 import { EMBEDDING_DIMENSIONS, createLocalEmbedding, normalizeSearchText } from './embedding.js';
 import {
   contentHash, createItem, createSyncEvent, deleteItem, embeddingForItem, findItems, itemById,
-  itemPatchSchema, itemSchema, listQuerySchema, normalizedSource, requireItem, updateItem, type SearchInput
+  itemPatchSchema, itemSchema, listQuerySchema, normalizedSource, noteRequestByteLimit, requireItem, updateItem,
+  type SearchInput
 } from './items.js';
 import { AppError } from './errors.js';
 import {
@@ -668,7 +669,7 @@ export async function registerRoutes(app: FastifyInstance) {
     return { relation: result.rows[0] ?? null };
   });
 
-  app.post('/api/v1/items', async (request, reply) => {
+  app.post('/api/v1/items', { bodyLimit: noteRequestByteLimit }, async (request, reply) => {
     const user = await requireUser(request, 'items:write');
     const input = itemSchema.parse(request.body);
     const headerKey = request.headers['idempotency-key'];
@@ -775,7 +776,7 @@ export async function registerRoutes(app: FastifyInstance) {
     }
   });
 
-  app.patch('/api/v1/items/:itemId', async (request) => {
+  app.patch('/api/v1/items/:itemId', { bodyLimit: noteRequestByteLimit }, async (request) => {
     const user = await requireUser(request);
     const { itemId } = request.params as { itemId: string };
     return updateItem(user.id, itemId, itemPatchSchema.parse(request.body));

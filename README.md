@@ -92,7 +92,7 @@ For example, in VS Code's `mcp.json` use a password prompt.
 | `search_notes` | `search_memories` | Optional `q` (up to 500 characters), `limit` (1–50, default 20), `offset` (0–10000). Omit `q` for recent entries. Notes use hybrid ranking and return snippets. Memory search matches literal substrings ignoring case. |
 | `delete_note` | `delete_memory` | `id` |
 
-`create_note` and `update_note` accept up to 1,000,000 UTF-16 code units in `body`. A common Chinese character counts as one unit and most emoji count as two. The entire JSON request can use up to 6,065,536 bytes, including escapes, metadata and the RPC envelope. Larger requests receive HTTP 413.
+`create_note` and `update_note` accept up to 1,000,000 Unicode code points in `body`. Both `文` and `📚` count as one code point each. MCP requests and individual item creation and edit requests can use up to 12,065,536 bytes of JSON, including escapes, metadata and any RPC envelope. Larger requests receive HTTP 413.
 
 `update_note` applies only the fields you supply. Concurrent edits to different fields are combined. If the note keeps changing and the tool returns `item_conflict`, read it with `get_note` before retrying your changes.
 

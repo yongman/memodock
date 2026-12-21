@@ -136,32 +136,80 @@ test('Streamable HTTP MCP tools enforce account, storage and token boundaries', 
     }
   });
 
-  await t.test('multibyte notes round trip at the declared create and update limits', async () => {
+  await t.test('web edits preserve a note expanded beyond 1 MiB by MCP', async () => {
+    const created = await app.inject({
+      method: 'POST', url: '/api/v1/items', headers: alice.session, payload: { title: 'Original', body: 'Short' }
+    });
+    assert.equal(created.statusCode, 201);
+    const { id } = created.json().item;
+    const url = `/api/v1/items/${id}`;
     const body = '中文笔记内容。'.repeat(50_000);
-    const full = body.padEnd(1_000_000, '文');
+    try {
+      await alice.call('update_note', { id, body });
+      for (const text of [body, body + '📚']) {
+        const patch = await app.inject({
+          method: 'PATCH', url, headers: alice.session,
+          payload: { title: 'Renamed', body: text, contentFormat: 'plain', privacyClass: 'standard' }
+        });
+        assert.equal(patch.statusCode, 200);
+      }
+      const detail = await app.inject({ url, headers: alice.session });
+      const { item, revisions } = detail.json();
+      assert.equal(item.title, 'Renamed');
+      assert.ok(item.body === body + '📚');
+      assert.deepEqual(revisions.map(({ title }: { title: string }) => title), [
+        'Renamed', 'Renamed', 'Original', 'Original'
+      ]);
+      assert.ok(revisions[0].body === item.body && revisions[1].body === body);
+      assert.ok(revisions[2].body === body && revisions[3].body === 'Short');
+      const note = await alice.call('get_note', { id });
+      assert.equal(note.title, item.title);
+      assert.ok(note.body === item.body);
+    } finally {
+      await alice.call('delete_note', { id });
+    }
+  });
+
+  await t.test('multibyte notes round trip at the declared create and update limits', async () => {
+    const full = '中文笔记内容。'.repeat(50_000).padEnd(999_999, '文') + '📚';
     for (const name of ['create_note', 'update_note']) {
       const schema = tools.find(tool => tool.name === name)!.inputSchema;
-      assert.equal((schema.properties?.body as { maxLength: number }).maxLength, full.length);
+      assert.equal((schema.properties?.body as { maxLength: number }).maxLength, 1_000_000);
     }
     const { id } = await alice.call('create_note', { body: full });
     try {
       assert.ok((await alice.call('get_note', { id })).body === full);
-      const replacement = body.padStart(1_000_000, '新');
+      const replacement = '📚' + '新'.repeat(999_999);
       await alice.call('update_note', { id, body: replacement });
       assert.ok((await alice.call('get_note', { id })).body === replacement);
       const oversized = full + '字';
-      assert.match(await alice.denied('create_note', { body: oversized }), /1000000/);
-      assert.match(await alice.denied('update_note', { id, body: oversized }), /1000000/);
+      assert.match(await alice.denied('create_note', { body: oversized }), /1000000 Unicode code points/);
+      assert.match(await alice.denied('update_note', { id, body: oversized }), /1000000 Unicode code points/);
       assert.ok((await alice.call('get_note', { id })).body === replacement);
       const tooLarge = await app.inject({
         method: 'POST', url: url.pathname,
         headers: { authorization: alice.token.authorization, 'content-type': 'application/json' },
-        payload: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: { padding: 'x'.repeat(6_065_536) } })
+        payload: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: { padding: 'x'.repeat(12_065_536) } })
       });
       assert.equal(tooLarge.statusCode, 413);
-      assert.match(tooLarge.json().error.message, /6065536 bytes/);
+      assert.match(tooLarge.json().error.message, /12065536 bytes/);
     } finally {
       await alice.call('delete_note', { id });
+    }
+  });
+
+  await t.test('item creation accepts a fully escaped supplementary character at the body limit', async () => {
+    const escaped = '\\ud83d\\udcda'.repeat(1_000_000);
+    const created = await app.inject({
+      method: 'POST', url: '/api/v1/items', headers: { ...alice.session, 'content-type': 'application/json' },
+      payload: `{"body":"${escaped}"}`
+    });
+    assert.equal(created.statusCode, 201);
+    const { item } = created.json();
+    try {
+      assert.ok(item.body === '📚'.repeat(1_000_000));
+    } finally {
+      await alice.call('delete_note', { id: item.id });
     }
   });
 

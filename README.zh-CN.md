@@ -92,7 +92,7 @@ Compose 升级时自动执行 `005_agent_memories.sql`。直接运行 API 时，
 | `search_notes` | `search_memories` | 可选 `q`（最多 500 字符）、`limit`（1–50，默认 20）、`offset`（0–10000）。省略 `q` 按更新时间倒序返回。笔记按混合检索排序并返回摘要，记忆按字面子串匹配，忽略大小写。 |
 | `delete_note` | `delete_memory` | `id` |
 
-`create_note` 和 `update_note` 的 `body` 最多接受 1,000,000 个 UTF-16 码元，常用汉字占一个码元，大多数表情符号占两个。整个 JSON 请求上限为 6,065,536 字节，包含转义、元数据和 RPC 消息结构。超过请求上限时返回 HTTP 413。
+`create_note` 和 `update_note` 的 `body` 最多接受 1,000,000 个 Unicode 码点，`文` 和 `📚` 各占一个码点。MCP 请求与单条内容创建、编辑请求的 JSON 上限均为 12,065,536 字节，包含转义、元数据和可能的 RPC 消息结构。超过请求上限时返回 HTTP 413。
 
 `update_note` 仅更新传入的字段。并发修改不同字段时，系统会合并这些修改。如果笔记持续变动，工具返回 `item_conflict`，请先用 `get_note` 读取当前版本再重试。
 
