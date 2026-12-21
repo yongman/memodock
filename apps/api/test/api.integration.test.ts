@@ -1,9 +1,53 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
+import { makeCapturePayload, toApiItemRequest } from '../../../extension/src/common.js';
 import { buildApp } from '../src/server.js';
+import { pool } from '../src/db.js';
 
 const enabled = process.env.MEMODOCK_INTEGRATION_TESTS === '1';
+
+test('undated clipper entries can be replayed from the queue without duplicates', { skip: !enabled }, async () => {
+  const app = await buildApp();
+  const email = `clipper-${randomUUID()}@example.com`;
+  try {
+    const register = await app.inject({
+      method: 'POST', url: '/api/v1/auth/register', payload: { email, password: 'password1234' }
+    });
+    assert.equal(register.statusCode, 201);
+    const cookie = register.cookies.map(({ name, value }) => `${name}=${value}`).join('; ');
+    const token = await app.inject({
+      method: 'POST', url: '/api/v1/settings/api-tokens',
+      headers: { cookie, 'x-csrf-token': register.json().csrfToken },
+      payload: { name: 'Clipper', scopes: ['items:write'] }
+    });
+    assert.equal(token.statusCode, 201);
+    const authorization = `Bearer ${token.json().token}`;
+    const me = await app.inject({ method: 'GET', url: '/api/v1/auth/me', headers: { authorization } });
+    assert.equal(me.statusCode, 200);
+
+    for (const captureMethod of ['url', 'page', 'selection']) {
+      const queued = await makeCapturePayload({
+        url: 'https://example.com/', title: 'Example Domain',
+        content: captureMethod === 'page' ? 'Example page body' : '',
+        selection_text: captureMethod === 'selection' ? 'Example' : ''
+      }, { captureMethod });
+      const payload = toApiItemRequest({ ...queued, published_at: null });
+      const headers = { authorization, 'x-csrf-token': me.json().csrfToken, 'idempotency-key': queued.idempotency_key };
+      const upload = () => app.inject({ method: 'POST', url: '/api/v1/items', headers, payload });
+      const first = await upload();
+      assert.equal(first.statusCode, 201, first.body);
+      assert.equal(first.json().item.captureMethod, captureMethod);
+      assert.equal(first.json().item.sourcePublishedAt, null);
+      const retry = await upload();
+      assert.equal(retry.statusCode, 200);
+      assert.equal(retry.json().item.id, first.json().item.id);
+    }
+  } finally {
+    await pool.query('DELETE FROM users WHERE email = $1', [email]);
+    await app.close();
+  }
+});
 
 test('API capture, idempotency, hybrid search, citations and deletion cleanup', { skip: !enabled }, async () => {
   const app = await buildApp();

@@ -48,7 +48,7 @@ const itemSchema = z.object({
   captureMethod: z.string().trim().min(1).max(80).default('web'),
   capture: z.object({
     author: z.string().optional(),
-    published_at: z.string().optional(),
+    published_at: z.string().nullish(),
     site_name: z.string().optional(),
     selection_text: z.string().optional(),
     selection_context: z.string().optional(),
