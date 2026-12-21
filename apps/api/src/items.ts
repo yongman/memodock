@@ -98,9 +98,9 @@ export async function itemById(ownerId: string, itemId: string, includeDeleted =
   return result.rows[0] ?? null;
 }
 
-export async function requireItem(ownerId: string, itemId: string, notesOnly = false) {
+export async function requireItem(ownerId: string, itemId: string, expectedType?: 'note') {
   const item = await itemById(ownerId, itemId);
-  if (!item || (notesOnly && item.type !== 'note')) throw new AppError('item_not_found', 'Content was not found', 404);
+  if (!item || (expectedType && item.type !== expectedType)) throw new AppError('item_not_found', 'Content was not found', 404);
   return item;
 }
 
@@ -319,8 +319,8 @@ export async function createItem(ownerId: string, input: z.infer<typeof itemSche
   }
 }
 
-export async function updateItem(ownerId: string, itemId: string, input: z.infer<typeof itemPatchSchema>, notesOnly = false) {
-  const current = await requireItem(ownerId, itemId, notesOnly);
+export async function updateItem(ownerId: string, itemId: string, input: z.infer<typeof itemPatchSchema>, expectedType?: 'note') {
+  const current = await requireItem(ownerId, itemId, expectedType);
   const nextTitle = input.title ?? current.title;
   const nextBody = input.body ?? current.body;
   const nextFormat = input.contentFormat ?? current.contentFormat;
@@ -389,16 +389,17 @@ export async function updateItem(ownerId: string, itemId: string, input: z.infer
   }
 }
 
-export async function deleteItem(ownerId: string, itemId: string, notesOnly = false) {
-  await requireItem(ownerId, itemId, notesOnly);
+export async function deleteItem(ownerId: string, itemId: string, expectedType?: 'note') {
+  await requireItem(ownerId, itemId, expectedType);
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    await client.query(
+    const deleted = await client.query(
       `UPDATE knowledge_items SET status = 'deleted', deleted_at = now(), index_status = 'removed'
-       WHERE id = $1 AND owner_id = $2`,
+       WHERE id = $1 AND owner_id = $2 AND deleted_at IS NULL`,
       [itemId, ownerId]
     );
+    if (!deleted.rowCount) throw new AppError('item_not_found', 'Content was not found', 404);
     await client.query('DELETE FROM document_chunks WHERE item_id = $1 AND owner_id = $2', [itemId, ownerId]);
     await client.query('DELETE FROM attachments WHERE item_id = $1 AND owner_id = $2', [itemId, ownerId]);
     await client.query('DELETE FROM item_tags WHERE item_id = $1', [itemId]);

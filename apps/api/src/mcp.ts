@@ -41,19 +41,19 @@ function createServer(ownerId: string) {
   server.registerTool('get_note', {
     description: 'Read a note by ID.', inputSchema: idInput
   }, ({ id }) => toolResult(async () => {
-    const { title, body, contentFormat, privacyClass, updatedAt } = await requireItem(ownerId, id, true);
+    const { title, body, contentFormat, privacyClass, updatedAt } = await requireItem(ownerId, id, 'note');
     return { id, title, body, contentFormat, privacyClass, updatedAt };
   }));
   server.registerTool('update_note', {
     description: 'Change the supplied fields of a note. Body replaces the full text.', inputSchema: notePatch
   }, ({ id, ...patch }) => toolResult(async () => {
-    await updateItem(ownerId, id, patch, true);
+    await updateItem(ownerId, id, patch, 'note');
     return { id };
   }));
   server.registerTool('delete_note', {
     description: 'Delete a note by ID and remove it from search.', inputSchema: idInput
   }, ({ id }) => toolResult(async () => {
-    await deleteItem(ownerId, id, true);
+    await deleteItem(ownerId, id, 'note');
     return { id };
   }));
   server.registerTool('search_notes', {
@@ -85,6 +85,12 @@ export function registerMcp(app: FastifyInstance) {
   const origins = [new URL(config.WEB_ORIGIN).origin, new URL(config.PUBLIC_APP_ORIGIN).origin];
   app.route({
     method: ['GET', 'POST', 'DELETE'], url: '/api/v1/mcp',
+    errorHandler(error, _request, reply) {
+      if (error.code === 'FST_ERR_CTP_INVALID_JSON_BODY' || error.code === 'FST_ERR_CTP_EMPTY_JSON_BODY') {
+        return reply.code(400).send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
+      }
+      throw error;
+    },
     async handler(request, reply) {
       reply.header('Cache-Control', 'no-store');
       const origin = request.headers.origin;

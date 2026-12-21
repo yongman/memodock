@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { readFile, readdir } from 'node:fs/promises';
 import test from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -7,6 +8,32 @@ import { pool } from '../src/db.js';
 import { buildApp } from '../src/server.js';
 
 const enabled = process.env.MEMODOCK_INTEGRATION_TESTS === '1';
+
+test('memory migration preserves existing notes and cascades on account deletion', { skip: !enabled }, async () => {
+  const migrations = new URL('../../../db/migrations/', import.meta.url);
+  const schema = `upgrade_${randomUUID().replaceAll('-', '')}`;
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(`CREATE SCHEMA ${schema}`);
+    await client.query(`SET LOCAL search_path TO ${schema}, public`);
+    const files = (await readdir(migrations)).filter(name => /^00[1-4]_.*\.sql$/.test(name)).sort();
+    for (const file of files) await client.query(await readFile(new URL(file, migrations), 'utf8'));
+    const owner = await client.query(`INSERT INTO users(email, password_hash, display_name)
+      VALUES ('upgrade@example.invalid', 'test', 'Upgrade') RETURNING id`);
+    const params = [owner.rows[0].id];
+    await client.query(`INSERT INTO knowledge_items(owner_id, body) VALUES ($1, 'existing')`, params);
+    await client.query(await readFile(new URL('005_agent_memories.sql', migrations), 'utf8'));
+    assert.deepEqual((await client.query('SELECT body FROM knowledge_items')).rows, [{ body: 'existing' }]);
+    assert.equal((await client.query('SELECT id FROM agent_memories')).rowCount, 0);
+    await client.query(`INSERT INTO agent_memories(owner_id, content) VALUES ($1, 'example')`, params);
+    await client.query('DELETE FROM users WHERE id = $1', params);
+    assert.equal((await client.query('SELECT id FROM agent_memories')).rowCount, 0);
+  } finally {
+    await client.query('ROLLBACK');
+    client.release();
+  }
+});
 
 test('Streamable HTTP MCP tools enforce account, storage and token boundaries', { skip: !enabled }, async t => {
   const app = await buildApp();
@@ -72,6 +99,17 @@ test('Streamable HTTP MCP tools enforce account, storage and token boundaries', 
   assert.equal((await probe({ authorization: regular.authorization })).statusCode, 403);
   const authorization = alice.token.authorization;
   assert.equal((await probe({ authorization, origin: 'https://unrelated.example' })).statusCode, 403);
+  const invalid = await app.inject({
+    method: 'POST', url: url.pathname, headers: { authorization, accept: 'application/json, text/event-stream' },
+    payload: { jsonrpc: '2.0', id: 1, method: 'unknown/method' }
+  });
+  assert.equal(invalid.json().error.code, -32601);
+  const malformed = await app.inject({
+    method: 'POST', url: url.pathname, headers: { authorization, 'content-type': 'application/json' }, payload: '{'
+  });
+  assert.equal(malformed.statusCode, 400);
+  assert.equal(malformed.json().error.code, -32700);
+  assert.equal((await app.inject({ url: url.pathname, headers: { authorization } })).statusCode, 405);
   assert.equal((await app.inject({ url: '/api/v1/items', headers: { authorization } })).statusCode, 401);
   assert.equal((await app.inject({
     method: 'POST', url: '/api/v1/memories/search', headers: { authorization: regular.authorization }, payload: {}
@@ -82,6 +120,19 @@ test('Streamable HTTP MCP tools enforce account, storage and token boundaries', 
   await alice.denied('search_memories', { offset: -1 });
   await alice.denied('get_note', { id: 'bad' });
   await alice.denied('unknown_tool', {});
+
+  const link = await app.inject({
+    method: 'POST', url: '/api/v1/items', headers: alice.session,
+    payload: { type: 'link', body: 'link', sourceUrl: 'https://example.org' }
+  });
+  const linkId = { id: link.json().item.id };
+  await alice.denied('get_note', linkId);
+  await alice.denied('update_note', { ...linkId, body: 'not a note' });
+  await alice.denied('delete_note', linkId);
+  assert.deepEqual((await alice.call('search_notes')).notes, []);
+  assert.equal((await app.inject({
+    method: 'DELETE', url: `/api/v1/items/${linkId.id}`, headers: alice.session
+  })).statusCode, 204);
 
   const note = await alice.call('create_note', { title: 'Original', body: 'noteMarker', contentFormat: 'markdown' });
   const memory = await alice.call('save_memory', { content: 'memoryMarker' });
@@ -103,6 +154,14 @@ test('Streamable HTTP MCP tools enforce account, storage and token boundaries', 
   assert.deepEqual((await alice.call('search_notes')).notes.map((row: { id: string }) => row.id), [note.id]);
   await alice.denied('get_note', { id });
   await alice.denied('get_memory', note);
+  const second = await alice.call('save_memory', { content: 'second' });
+  const firstPage = await alice.call('search_memories', { limit: 1 });
+  assert.equal(firstPage.hasMore, true);
+  assert.equal(firstPage.memories[0].id, second.id);
+  const nextPage = await alice.call('search_memories', { limit: 1, offset: 1 });
+  assert.equal(nextPage.hasMore, false);
+  assert.equal(nextPage.memories[0].id, id);
+  await alice.call('delete_memory', { id: second.id });
   for (const operation of ['get', 'update', 'delete']) {
     await bob.denied(`${operation}_note`, operation === 'update' ? { ...note, body: 'other' } : note);
     await bob.denied(`${operation}_memory`, operation === 'update' ? { id, content: 'other' } : { id });
