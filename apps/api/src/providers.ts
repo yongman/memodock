@@ -3,6 +3,7 @@ import { config } from './config.js';
 import { pool } from './db.js';
 import { AppError } from './errors.js';
 import { createLocalEmbedding, EMBEDDING_DIMENSIONS } from './embedding.js';
+import { canSendToCloud, getPrivacyPolicy, type PrivacyClass, type PrivacyPolicy } from './privacy.js';
 import {
   allowedOllamaHosts,
   assertProviderUrlSafe,
@@ -252,12 +253,15 @@ export function createProvider(setting: ProviderConfig): UnifiedProvider {
   return new NoneProvider();
 }
 
-export async function createEmbeddingForProvider(ownerId: string, input: string): Promise<EmbeddingResult> {
+export async function createEmbeddingForProvider(
+  ownerId: string, input: string, privacyClass: PrivacyClass, policy?: PrivacyPolicy
+): Promise<EmbeddingResult> {
   const setting = await getProviderConfig(ownerId);
-  const provider = createProvider(setting);
   if (setting.provider === 'none' || !setting.embeddingModel || setting.embeddingModel === 'local-hash') {
     return localEmbedding(input);
   }
+  if (!canSendToCloud(policy ?? await getPrivacyPolicy(ownerId), privacyClass)) return localEmbedding(input);
+  const provider = createProvider(setting);
   try {
     return await provider.embed(input, setting.embeddingModel, setting.embeddingVersion);
   } catch {

@@ -254,7 +254,7 @@ export function SettingsPage({
       {tab === 'privacy' && (
         <section className="surface-card">
           <div className="section-label">隐私与数据处理边界</div>
-          <p className="muted small-copy">每次 AI 回答都会透明展示实际通道、模型与排除条目数。标记为「仅本机处理」的内容绝不会发送到云端。</p>
+          <p className="muted small-copy">问答、评测和向量索引都遵循此策略。「仅本机处理」的条目仍会同步到你的知迹服务器，但会从云端模型请求中排除。</p>
           <form onSubmit={savePrivacy}>
             <label className="check-card">
               <input
@@ -264,7 +264,7 @@ export function SettingsPage({
               />
               <div>
                 <strong>允许云端模型处理符合策略的内容</strong>
-                <small>关闭后，所有问答与整理将强制留在本地模型或本地证据模式。</small>
+                <small>云端问答和评测会发送问题原文。运行私密评测前，请关闭此选项并保存隐私策略。</small>
               </div>
             </label>
             <label className="check-card">
@@ -275,7 +275,7 @@ export function SettingsPage({
               />
               <div>
                 <strong>优先使用本地模型或本地证据模式</strong>
-                <small>优先降低外部数据暴露与延迟。</small>
+                <small>开启后，问答、评测和向量索引都在知迹服务器上处理。</small>
               </div>
             </label>
             <div className="edit-two-col">
@@ -285,8 +285,8 @@ export function SettingsPage({
                   value={policy.cloudContentScope}
                   onChange={(event) => setPolicy({ ...policy, cloudContentScope: event.target.value as PrivacyPolicy['cloudContentScope'] })}
                 >
-                  <option value="standard_only">仅标准内容可以离开本机</option>
-                  <option value="all">敏感内容也允许云端处理</option>
+                  <option value="standard_only">仅允许标准内容使用云端模型</option>
+                  <option value="all">允许标准和敏感内容使用云端模型</option>
                 </select>
               </label>
               <label>
