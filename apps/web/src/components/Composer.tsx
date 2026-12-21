@@ -1,11 +1,11 @@
 import { DragEvent, FormEvent, KeyboardEvent, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { queueCapture, request, shortcutModifier } from '../api.js';
+import { captureFields, emptyDraft, updateDraftBody } from '../capture-draft.js';
 import { createClientId } from '../client-id.js';
 import { VoiceCapture } from '../features.js';
 import type { Item } from '../types.js';
 import { Icon } from './Icons.js';
 
-const URL_ONLY_RE = /^https?:\/\/[^\s]+$/i;
 const FIRST_URL_RE = /https?:\/\/[^\s<>"']+/i;
 
 export function Composer({
@@ -17,12 +17,7 @@ export function Composer({
   onStatus: (message: string) => void;
   autoFocusSignal?: number;
 }) {
-  const [title, setTitle] = useState('');
-  const [body, setBody] = useState('');
-  const [selectedType, setSelectedType] = useState<Item['type'] | null>(null);
-  const [format, setFormat] = useState('markdown');
-  const [customSource, setCustomSource] = useState<string | null>(null);
-  const [privacyClass, setPrivacyClass] = useState<Item['privacyClass']>('standard');
+  const [draft, setDraft] = useState(emptyDraft);
   const [file, setFile] = useState<File | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveState, setSaveState] = useState<'idle' | 'saved' | 'queued' | 'error'>('idle');
@@ -31,10 +26,8 @@ export function Composer({
   const bodyInputRef = useRef<HTMLTextAreaElement>(null);
 
   const optionsId = useId();
-  const trimmedBody = body.trim();
-  const link = URL_ONLY_RE.test(trimmedBody) ? trimmedBody : '';
-  const sourceUrl = customSource ?? link;
-  const type = selectedType ?? (link ? 'link' : 'note');
+  const fields = captureFields(draft);
+  const { body, sourceUrl, type } = fields;
 
   useEffect(() => {
     if (autoFocusSignal > 0) {
@@ -75,10 +68,7 @@ export function Composer({
   const detectedUrl = !sourceUrl ? body.match(FIRST_URL_RE)?.[0] : null;
 
   const clearDraft = () => {
-    setTitle('');
-    setBody('');
-    setCustomSource(null);
-    setSelectedType(null);
+    setDraft(emptyDraft);
     setFile(null);
     setExpanded(false);
     onSaved();
@@ -88,20 +78,15 @@ export function Composer({
   const save = async (event: FormEvent) => {
     event.preventDefault();
     if (saving) return;
-    if (!trimmedBody && !file) {
+    if (!body.trim() && !file) {
       setSaveState('error');
       onStatus('写点内容或拖入附件后再保存');
       bodyInputRef.current?.focus();
       return;
     }
-    const payload = {
-      title: title.trim(),
-      body,
-      type: file ? (file.type.startsWith('image/') ? 'image' : 'file') : type,
-      contentFormat: format,
-      privacyClass,
-      ...(sourceUrl.trim() ? { sourceUrl: sourceUrl.trim() } : {})
-    };
+    const payload = file
+      ? { ...fields, type: file.type.startsWith('image/') ? 'image' : 'file' }
+      : fields;
     setSaving(true);
     setSaveState('idle');
     try {
@@ -148,7 +133,7 @@ export function Composer({
             ref={bodyInputRef}
             className="composer-body"
             value={body}
-            onChange={(event) => setBody(event.target.value)}
+            onChange={(event) => setDraft(updateDraftBody(draft, event.target.value))}
             onKeyDown={handleBodyKeyDown}
             placeholder="记下灵感、粘贴链接或拖入文件…"
             aria-label="记录正文"
@@ -215,8 +200,8 @@ export function Composer({
         <div id={optionsId} className="composer-meta-bar" hidden={!expanded}>
           <input
             className="composer-title"
-            value={title}
-            onChange={(event) => setTitle(event.target.value)}
+            value={draft.title}
+            onChange={(event) => setDraft({ ...draft, title: event.target.value })}
             placeholder="标题（可选）"
             aria-label="笔记标题"
           />
@@ -228,7 +213,7 @@ export function Composer({
                   type="button"
                   className={type === val ? 'seg-btn active' : 'seg-btn'}
                   aria-pressed={type === val}
-                  onClick={() => setSelectedType(val)}
+                  onClick={() => setDraft({ ...draft, selectedType: val })}
                 >
                   {lbl}
                 </button>
@@ -237,8 +222,8 @@ export function Composer({
 
             <select
               className="compact-select"
-              value={format}
-              onChange={(event) => setFormat(event.target.value)}
+              value={draft.contentFormat}
+              onChange={(event) => setDraft({ ...draft, contentFormat: event.target.value })}
               aria-label="内容格式"
             >
               <option value="markdown">Markdown</option>
@@ -248,10 +233,14 @@ export function Composer({
 
             <select
               className="compact-select"
-              value={privacyClass}
-              onChange={(event) => setPrivacyClass(event.target.value as Item['privacyClass'])}
+              value={draft.privacyClass ?? ''}
+              onChange={(event) => {
+                const privacyClass = (event.target.value || undefined) as Item['privacyClass'];
+                setDraft({ ...draft, privacyClass });
+              }}
               aria-label="隐私范围"
             >
+              <option value="">账户默认</option>
               <option value="standard">按策略处理</option>
               <option value="sensitive">敏感内容</option>
               <option value="local_only">仅本机处理</option>
@@ -261,8 +250,8 @@ export function Composer({
           <div className="composer-source-row">
             <span className="composer-source-icon"><Icon name="link" size={14} /></span>
             <input
-              value={sourceUrl}
-              onChange={(event) => setCustomSource(event.target.value)}
+              value={sourceUrl ?? ''}
+              onChange={(event) => setDraft({ ...draft, customSource: event.target.value })}
               onInvalid={(event) => {
                 if (!expanded) {
                   event.preventDefault();
@@ -281,10 +270,7 @@ export function Composer({
               <button
                 type="button"
                 className="text-chip-action"
-                onClick={() => {
-                  setCustomSource(detectedUrl);
-                  setSelectedType('link');
-                }}
+                onClick={() => setDraft({ ...draft, customSource: detectedUrl, selectedType: 'link' })}
               >
                 设为来源 URL
               </button>
