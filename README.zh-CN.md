@@ -61,6 +61,77 @@ docker compose up -d --build --wait --wait-timeout 180
 
 在 Android Chrome 中打开已配置 HTTPS 的站点，若浏览器提供安装选项，可从菜单安装应用并登录。直接在收件箱粘贴文字、链接，或联网添加附件。React 应用清单声明了文本、网址、图片和 PDF 分享目标，但其 Service Worker 仅处理 GET 请求，Android 系统分享尚无法直接写入部署版收件箱。[独立 PWA 示例](public/) 演示了接收分享并写入 IndexedDB 的过程，具体差异见[跨平台说明](docs/cross-platform.md)。
 
+## MCP 与 Agent 记忆
+
+Compose 升级时自动执行 `005_agent_memories.sql`。直接运行 API 时，先执行 `npm run migrate` 再重启服务。迁移会新建空的记忆表和按用户查询的索引，已有笔记和令牌保留原有权限。
+
+1. 打开 **设置 → 开放 API Token**，选择 **MCP · 笔记与 Agent 记忆**，填写客户端名称，点击 **创建 Token**。完整令牌只显示一次，复制到客户端的密钥存储。每个可信客户端单独创建一枚令牌，点击 **撤销** 后下次请求立即失效。
+2. 使用无状态 **Streamable HTTP** 连接 `http://localhost:3000/api/v1/mcp`，直连 API 时端口为 `4000`。每次 POST 都需携带 `Authorization: Bearer <token>`，使用专用的 `mcp` 权限。远程连接使用 HTTPS。客户端如发送 `Origin`，其值须匹配 `WEB_ORIGIN` 或 `PUBLIC_APP_ORIGIN`。
+3. 令牌允许读取、写入和删除本账号的所有 `note` 类型笔记（含归档、敏感和仅本机笔记）及记忆。客户端自行控制读取后的数据去向。同一账号的 Agent 共享记忆，用户可在 **Agent 记忆** 菜单管理。笔记列表、混合搜索、AI 问答及笔记导出只使用知识库数据。删除记忆会永久清除该条内容，删除账户会一并清除其所有记忆。
+
+以 VS Code 的 `mcp.json` 为例，使用密码提示输入令牌。
+
+```json
+{
+  "inputs": [{ "type": "promptString", "id": "memoToken", "description": "MemoDock MCP token", "password": true }],
+  "servers": {
+    "memodock": {
+      "type": "http",
+      "url": "http://localhost:3000/api/v1/mcp",
+      "headers": { "Authorization": "Bearer ${input:memoToken}" }
+    }
+  }
+}
+```
+
+| 笔记 | 记忆 | 参数 |
+| --- | --- | --- |
+| `create_note` | `save_memory` | 笔记传 `body`，可选 `title` 和 `contentFormat`（`plain`、`markdown`、`code`）。记忆传 `content`（1–8000 字符）。 |
+| `get_note` | `get_memory` | 创建或搜索工具返回的 `id` |
+| `update_note` | `update_memory` | `id` 和至少一个要修改的笔记字段，或 `id` 和替换记忆全文的 `content` |
+| `search_notes` | `search_memories` | 可选 `q`（最多 500 字符）、`limit`（1–50，默认 20）、`offset`（0–10000）。省略 `q` 按更新时间倒序返回。笔记按混合检索排序并返回摘要，记忆按字面子串匹配，忽略大小写。 |
+| `delete_note` | `delete_memory` | `id` |
+
+在仓库根目录执行 `npm ci` 后，运行以下 Bash 示例。它会创建并清理一条示例笔记和一条记忆，预期输出十个工具名、`Orchard journal` 和 `true`。
+
+```bash
+read -rsp 'MemoDock MCP token: ' MEMODOCK_MCP_TOKEN
+MEMODOCK_MCP_TOKEN="$MEMODOCK_MCP_TOKEN" node --input-type=module <<'JS'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+const client = new Client({ name: 'example', version: '1' })
+const url = new URL('http://localhost:3000/api/v1/mcp')
+const headers = { Authorization: `Bearer ${process.env.MEMODOCK_MCP_TOKEN}` }
+async function call(name, args) {
+  const result = await client.callTool({ name, arguments: args })
+  if (result.isError) throw new Error(result.content[0].text)
+  return JSON.parse(result.content[0].text)
+}
+try {
+  await client.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers } }))
+  console.log((await client.listTools()).tools.map(tool => tool.name))
+  const note = await call('create_note', { title: 'MCP example', body: 'Orchard' })
+  try {
+    await call('update_note', { id: note.id, body: 'Orchard journal' })
+    console.log((await call('get_note', { id: note.id })).body)
+  } finally {
+    await call('delete_note', { id: note.id })
+  }
+  const memory = await call('save_memory', { content: 'Prefer concise examples' })
+  try {
+    await call('update_memory', { id: memory.id, content: 'Prefer short examples' })
+    const { memories } = await call('search_memories', { q: 'short examples', limit: 5 })
+    console.log(memories.some(entry => entry.id === memory.id))
+  } finally {
+    await call('delete_memory', { id: memory.id })
+  }
+} finally {
+  await client.close()
+}
+JS
+unset MEMODOCK_MCP_TOKEN
+```
+
 ## 本地开发
 
 项目用 npm workspaces 管理 [React 19 和 Vite 前端](apps/web/)与 [Fastify API](apps/api/)，两者均使用 TypeScript。[SQL 迁移](db/migrations/)负责初始化 PostgreSQL 16 和 pgvector。[Dockerfile](Dockerfile) 构建 API 和 Nginx Web 镜像，供 [Compose](docker-compose.yml) 使用。
@@ -92,6 +163,8 @@ npm run build
 ```
 
 `npm test` 默认跳过数据库集成用例。如需运行，请在当前终端导出已完成迁移的测试库 `DATABASE_URL` 和测试环境 `.env` 中的 `PROVIDER_ENCRYPTION_KEY`，然后运行 `MEMODOCK_INTEGRATION_TESTS=1 npm test`。PWA 和扩展测试检查代码及清单，浏览器安装和 Android 系统分享需要另行实机验证。
+
+在独立测试实例上执行 `CHROMIUM_PATH=/path/to/chromium node scripts/memory-smoke.mjs`，验证令牌创建、撤销和桌面、手机宽度下的记忆管理。`SMOKE_BASE_URL` 默认为 `http://localhost:3000`。脚本结束时清理测试账号。
 
 在一次性完整 Compose 测试实例上可运行以下检查。冒烟脚本会创建测试账号，重复提交同一条记录，验证搜索和引用，再删除该条目。若调整过网页端口，请先设置 `SMOKE_BASE_URL`。
 

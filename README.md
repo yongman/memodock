@@ -61,6 +61,77 @@ Under **设置** (Settings), select a provider in **外观与 AI 模型**. Your 
 
 Open the HTTPS deployment in Android Chrome, install the web app from the browser menu where available and sign in. Use the inbox to paste text or links and attach files while online. The React app declares a share target for text, URLs, images and PDFs, but its service worker handles only GET requests. Android system sharing into the deployed inbox is incomplete. The [standalone PWA example](public/) demonstrates receiving shares in IndexedDB. See [platform support](docs/cross-platform.md) for the implementation details.
 
+## MCP and agent memory
+
+Compose runs migration `005_agent_memories.sql` on upgrade. For a host install run `npm run migrate` before restarting the API. The migration adds an empty table and an owner index. Existing notes and API tokens keep their current permissions.
+
+1. In **设置 → 开放 API Token**, choose **MCP · 笔记与 Agent 记忆**, name the client and click **创建 Token**. Copy the token once into the client's secret store. **撤销** disables it on the next request. Use a separate token for each trusted client.
+2. Connect with stateless **Streamable HTTP** at `http://localhost:3000/api/v1/mcp` (direct API port `4000`). Every POST requires `Authorization: Bearer <token>` with the dedicated `mcp` scope. Use HTTPS for remote connections. If the client sends `Origin`, it must match `WEB_ORIGIN` or `PUBLIC_APP_ORIGIN`.
+3. This grants read, write and delete access to all of your `note` items, including archived, sensitive and local-only notes, and your agent memories. The client controls where it sends the data it reads. Agents on one account share memories. Manage them in **Agent 记忆**. Memory text lives outside note lists, hybrid search, Q&A and note exports. Deleting a memory or its account permanently removes the corresponding memory data.
+
+For example, in VS Code's `mcp.json` use a password prompt.
+
+```json
+{
+  "inputs": [{ "type": "promptString", "id": "memoToken", "description": "MemoDock MCP token", "password": true }],
+  "servers": {
+    "memodock": {
+      "type": "http",
+      "url": "http://localhost:3000/api/v1/mcp",
+      "headers": { "Authorization": "Bearer ${input:memoToken}" }
+    }
+  }
+}
+```
+
+| Notes | Memories | Arguments |
+| --- | --- | --- |
+| `create_note` | `save_memory` | Notes take `body`, optional `title` and `contentFormat` (`plain`, `markdown`, `code`). Memories take `content` (1–8000 characters). |
+| `get_note` | `get_memory` | `id` returned by the create or search tool |
+| `update_note` | `update_memory` | `id` and one or more note fields, or `id` and the full replacement `content` |
+| `search_notes` | `search_memories` | Optional `q` (up to 500 characters), `limit` (1–50, default 20), `offset` (0–10000). Omit `q` for recent entries. Notes use hybrid ranking and return snippets. Memory search matches literal substrings ignoring case. |
+| `delete_note` | `delete_memory` | `id` |
+
+After `npm ci`, run this Bash example from the repository root. It creates and removes a sample note and memory. Expect ten tool names, `Orchard journal` and `true`.
+
+```bash
+read -rsp 'MemoDock MCP token: ' MEMODOCK_MCP_TOKEN
+MEMODOCK_MCP_TOKEN="$MEMODOCK_MCP_TOKEN" node --input-type=module <<'JS'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+const client = new Client({ name: 'example', version: '1' })
+const url = new URL('http://localhost:3000/api/v1/mcp')
+const headers = { Authorization: `Bearer ${process.env.MEMODOCK_MCP_TOKEN}` }
+async function call(name, args) {
+  const result = await client.callTool({ name, arguments: args })
+  if (result.isError) throw new Error(result.content[0].text)
+  return JSON.parse(result.content[0].text)
+}
+try {
+  await client.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers } }))
+  console.log((await client.listTools()).tools.map(tool => tool.name))
+  const note = await call('create_note', { title: 'MCP example', body: 'Orchard' })
+  try {
+    await call('update_note', { id: note.id, body: 'Orchard journal' })
+    console.log((await call('get_note', { id: note.id })).body)
+  } finally {
+    await call('delete_note', { id: note.id })
+  }
+  const memory = await call('save_memory', { content: 'Prefer concise examples' })
+  try {
+    await call('update_memory', { id: memory.id, content: 'Prefer short examples' })
+    const { memories } = await call('search_memories', { q: 'short examples', limit: 5 })
+    console.log(memories.some(entry => entry.id === memory.id))
+  } finally {
+    await call('delete_memory', { id: memory.id })
+  }
+} finally {
+  await client.close()
+}
+JS
+unset MEMODOCK_MCP_TOKEN
+```
+
 ## Development
 
 The npm workspaces contain a [React 19 and Vite web app](apps/web/) and a [Fastify API](apps/api/), both written in TypeScript. [SQL migrations](db/migrations/) set up PostgreSQL 16 with pgvector. The [Dockerfile](Dockerfile) builds the API and the Nginx web image used by [Compose](docker-compose.yml).
@@ -92,6 +163,8 @@ npm run build
 ```
 
 `npm test` skips database integration cases by default. To include them, export `DATABASE_URL` for a migrated test database and `PROVIDER_ENCRYPTION_KEY` from your test `.env`, then run `MEMODOCK_INTEGRATION_TESTS=1 npm test`. PWA and clipper tests check code and manifests. Device installation and Android system sharing require separate browser checks.
+
+Run `CHROMIUM_PATH=/path/to/chromium node scripts/memory-smoke.mjs` against a disposable Compose instance to exercise token creation, revocation and memory management at desktop and mobile widths. `SMOKE_BASE_URL` defaults to `http://localhost:3000`. The script removes its test account.
 
 For a disposable full Compose instance, run the following checks. The smoke script creates a test account, retries the same capture, verifies search and citations, then deletes the item. Set `SMOKE_BASE_URL` if you changed the web port.
 
