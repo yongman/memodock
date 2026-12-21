@@ -20,7 +20,7 @@
 2. 打开 `chrome://extensions` 或 `edge://extensions`。
 3. 开启开发者模式。
 4. 点击“加载已解压的扩展程序”，选择 `extension/` 目录。
-5. 点击扩展设置，填写 API 根地址和可选的 Bearer Token。
+5. 在 MemoDock 的「设置 → 开放 API Token」创建并复制 Token。打开扩展设置，填写服务根地址和 Token。使用本机 Compose 时填 `http://localhost:3000`，宿主机开发时填 `http://localhost:4000`。
 6. 回到任意网页，使用 Popup、右键菜单或快捷键完成剪藏。
 
 首次保存 API 地址时，Chrome/Edge 会请求该地址的访问权限。扩展使用可选 host permission，只申请配置的 API origin。
@@ -28,13 +28,14 @@
 默认 API 地址是 `http://localhost:4000`。扩展会请求以下路径：
 
 - `GET /healthz`
+- `GET /api/v1/auth/me`
 - `GET /api/v1/collections`
 - `GET /api/v1/tags`
 - `POST /api/v1/items`
 
 ## Capture API 契约
 
-扩展使用 JSON 请求体和 `Idempotency-Key` 请求头，并以 `credentials: include` 发送当前 MemoDock session cookie。基础 API 接受 `title`、`body`、`type`、`sourceUrl` 和 `idempotencyKey`。扩展同时附带完整的 `capture` 对象，供支持来源增强的 API 版本保存。
+扩展使用 JSON 请求体和 `Idempotency-Key` 请求头，配置 Token 后附带 `Authorization: Bearer …`，并以 `credentials: include` 请求发送会话 Cookie。请求体包含 `title`、`body`、`type`、`sourceUrl`、`idempotencyKey` 和下方示例中的 `capture` 对象。
 
 ```json
 {
@@ -61,7 +62,7 @@
 }
 ```
 
-当前基础 API 版本会把正文保存到 `knowledge_items.body`，把原始 URL 保存到 `knowledge_items.source_url`。`capture` 中的作者、发布时间、规范化 URL、快照、选区上下文、标签和截图需要后续 capture-aware API route 持久化。扩展会在客户端队列中完整保留这些字段，直到服务端接受成功。
+当前[条目接口](../apps/api/src/routes.ts)保存标题、正文和来源 URL，自行规范化 URL，并读取 `capture` 中的作者、站点、剪藏方式、选区和上下文。提交 `snapshot_html` 时会创建首版快照。扩展队列还包含发布时间、集合、标签、备注和截图，但该接口不会自动把这些嵌套字段写入条目或附件。
 
 服务端可以返回 HTTP 200 或 202，并使用下面任意字段表示处理状态：
 

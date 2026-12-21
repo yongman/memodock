@@ -151,6 +151,16 @@ export function SettingsPage({
           <h1>设置</h1>
           <p className="page-subtitle">掌控你的外观偏好、模型通道、隐私边界与个人数据主权。</p>
         </div>
+        <a
+          className="secondary-button"
+          href="https://github.com/yongman/memodock"
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="GitHub 开源仓库（在新标签页打开）"
+        >
+          GitHub 开源仓库
+          <Icon name="arrow-up-right" size={14} />
+        </a>
       </div>
 
       <div className="settings-tabs" role="tablist" aria-label="设置分类">

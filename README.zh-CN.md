@@ -1,0 +1,123 @@
+# 知迹 · MemoDock
+
+[English](README.md) · 简体中文 · [GitHub](https://github.com/yongman/memodock) · [MIT 许可协议](LICENSE)
+
+知迹是可以自行部署的个人知识库。先把链接、摘录和想法存进收件箱，需要时再搜索或提问，点击引用就能回到原文。使用默认的本地证据模式，无需模型密钥就能体验从记录到查证的完整流程。
+
+## 主要功能
+
+- **快速记录**。支持文本、Markdown、代码、链接、图片和文件。先单独粘贴网址，再补充想法，笔记会保留来源。应用打开时，离线保存的无附件记录会进入浏览器队列，联网后自动重试。
+- **语音草稿**。在支持语音识别和录音的浏览器中授权麦克风，即可保存原始音频并编辑转写稿。API 也能接收由外部 OCR 和 PDF 工具提取的文字。
+- **阅读与整理**。用标签、集合、智能视图、收藏和归档管理内容。阅读时可记录进度、标注段落、查看修订历史，还能用收藏和高亮生成复习队列。
+- **搜索与问答**。混合搜索结合 PostgreSQL 全文检索和向量排序。默认使用本地确定性向量，回答会列出匹配的原文和引用。可选配模型生成回答，预览、采纳或撤销整理建议，还能用自己的问题集评测并导出 CSV。
+- **数据管理**。可设置账号和条目隐私策略、撤销只读分享链接、创建限定权限的 API Token。在设置中导入或导出 JSON、Markdown 和 ZIP。整套服务的备份与恢复请参阅[部署手册](deploy/README.md#backup--isolated-restore)。
+
+## 用 Docker Compose 快速启动
+
+准备 Node.js 24+（用于生成配置）、Docker Engine 和 Compose v2.20+。首次部署时运行以下命令。
+
+```bash
+git clone https://github.com/yongman/memodock.git
+cd memodock
+node scripts/init-env.mjs
+docker compose config --quiet
+docker compose up -d --build --wait --wait-timeout 180
+```
+
+1. 打开[知迹](http://localhost:3000)，选择「创建账户」，填写显示名称、邮箱和 12–128 位密码。
+2. 在收件箱保存一条带有独特词组的笔记，例如「果园观察手记」，再到「混合搜索」中搜索这个词组。
+3. 在「AI 问答」中用相同的词组提问，点击引用核对原文。
+
+打开[健康检查](http://localhost:3000/healthz)，确认返回的 JSON 中 `database` 为 `ok`。运行 `docker compose ps -a` 可查看各服务状态。数据库迁移和存储桶初始化完成后，对应容器会以状态码 0 退出。用 `docker compose down` 停止服务并保留数据卷。加上 `-v` 会删除卷中的数据。
+
+## 配置
+
+[初始化脚本](scripts/init-env.mjs)根据 [.env.example](.env.example) 生成私有的 `.env`，已有文件会保留。后续启动复用此文件，请妥善保管并避免提交密钥。如果同一台主机上已有知迹实例，请在首次启动新实例前为 `.env` 中的 `COMPOSE_PROJECT_NAME` 指定独立名称。数据卷名称由此变量决定。
+
+| 配置项 | 用途 |
+| --- | --- |
+| `BIND_ADDRESS`、`WEB_PORT` | Compose 默认只将 Nginx 映射到 `127.0.0.1:3000`，由它将 `/api/` 和 `/healthz` 转发给 Fastify。 |
+| `WEB_ORIGIN`、`PUBLIC_APP_ORIGIN` | 两者均填写浏览器实际访问的源，包含协议和自定义端口，末尾不加斜线。分别用于跨域访问控制和生成分享链接。远程使用时在 Nginx 前配置可信的 HTTPS 代理，并设置 `NODE_ENV=production` 启用安全 Cookie。服务默认开放注册。 |
+| `POSTGRES_PASSWORD`、`DATABASE_URL` | Compose 使用随机生成的密码连接内部数据库。生成的 `DATABASE_URL` 用于宿主机开发。 |
+| `S3_ACCESS_KEY_ID`、`S3_SECRET_ACCESS_KEY`、`S3_BUCKET` | Compose 初始化私有 MinIO 存储桶。应用目前将附件存入 PostgreSQL，单个文件最大 25 MiB。 |
+| `AI_PROVIDER`、`AI_BASE_URL`、`AI_MODEL`、`AI_API_KEY` | 服务端默认配置。`none` 使用本地证据模式。OpenAI 兼容接口、Anthropic、Ollama 的配置见[模型说明](deploy/README.md#model-modes)。内网 Ollama 主机名或 IP 需逐一列入 `OLLAMA_ALLOWED_HOSTS`。 |
+| `PROVIDER_ENCRYPTION_KEY`、`API_TOKEN_SECRET` | 妥善保留脚本生成的服务端密钥。前者用 64 个十六进制字符表示，用于加密账号的模型密钥，后者用于校验 API Token。 |
+
+在「设置 → 外观与 AI 模型」中选择服务商，账号选择优先于服务端默认值。启用外部处理前请检查「隐私处理范围」。本地优先模式使用本地证据回答。默认的 `standard_only` 仅允许标准条目参与云端问答，`all` 目前也会纳入标记为 `local_only` 的条目。如需将问答限定在本地，请关闭云端处理。条目仍会同步到自建的知迹服务器。
+
+## 浏览器剪藏与移动端
+
+### Chrome 和 Edge
+
+1. 打开 `chrome://extensions` 或 `edge://extensions`，开启开发者模式，选择「加载已解压的扩展程序」，选中 [extension/](extension/) 目录。扩展采用 Manifest V3。
+2. 在「设置 → 开放 API Token」创建并复制 Token。打开扩展选项，填写 Token 和服务根地址，并授予该站点的访问权限。本机 Compose 用 `http://localhost:3000`，宿主机开发用 `http://localhost:4000`。
+3. 在文章页选中文字，用右键菜单剪藏，也可从弹窗保存整页正文或网址。到收件箱查看结果，失败时检查扩展重试队列。扩展能截取当前可见区域，条目接口目前会跳过截图附件。保存字段和快捷键见[剪藏指南](extension/README.md)。
+
+### Android 与 PWA
+
+在 Android Chrome 中打开已配置 HTTPS 的站点，若浏览器提供安装选项，可从菜单安装应用并登录。直接在收件箱粘贴文字、链接，或联网添加附件。React 应用清单声明了文本、网址、图片和 PDF 分享目标，但其 Service Worker 仅处理 GET 请求，Android 系统分享尚无法直接写入部署版收件箱。[独立 PWA 示例](public/) 演示了接收分享并写入 IndexedDB 的过程，具体差异见[跨平台说明](docs/cross-platform.md)。
+
+## 本地开发
+
+项目用 npm workspaces 管理 [React 19 和 Vite 前端](apps/web/)与 [Fastify API](apps/api/)，两者均使用 TypeScript。[SQL 迁移](db/migrations/)负责初始化 PostgreSQL 16 和 pgvector。[Dockerfile](Dockerfile) 构建 API 和 Nginx Web 镜像，供 [Compose](docker-compose.yml) 使用。
+
+需要热更新时，先停止完整的 Compose 服务。准备 Node.js 24+、npm 11+ 和 Bash，在仓库根目录操作。首次使用且尚无 `.env` 时先运行 `node scripts/init-env.mjs`。只加载可信的本地配置文件。
+
+```bash
+npm ci
+set -a
+source .env
+set +a
+docker compose -f docker-compose.yml -f deploy/compose.dev.yml up -d --wait postgres
+npm run migrate
+npm run dev
+```
+
+[开发配置](deploy/compose.dev.yml)将 PostgreSQL 绑定到 `127.0.0.1:55432`。已有支持 pgvector 的 PostgreSQL 16 时，可跳过 Compose 命令，在迁移前设置 `DATABASE_URL`。Vite 默认监听 `http://localhost:3000`，通过 `VITE_API_BASE_URL` 访问 `http://localhost:4000` 的 API。可打开[宿主机 API 健康检查](http://localhost:4000/healthz)验证连接。
+
+### 验证
+
+完成 `npm ci` 后，在仓库根目录运行以下命令。
+
+```bash
+npm run typecheck
+npm test
+npm run test:pwa
+npm run test:extension
+npm run build
+```
+
+`npm test` 默认跳过数据库集成用例。请在当前终端导出已完成迁移的测试库 `DATABASE_URL`，然后运行 `MEMODOCK_INTEGRATION_TESTS=1 npm test`。PWA 和扩展测试检查代码及清单，浏览器安装和 Android 系统分享需要另行实机验证。
+
+在一次性完整 Compose 测试实例上可运行以下检查。冒烟脚本会创建测试账号，重复提交同一条记录，验证搜索和引用，再删除该条目。若调整过网页端口，请先设置 `SMOKE_BASE_URL`。
+
+```bash
+node scripts/compose-smoke.mjs
+docker compose run --rm --no-deps -T --entrypoint /bin/sh storage-init < scripts/storage-check.sh
+```
+
+### API 接入
+
+在「设置 → 开放 API Token」创建 Token，完整值只显示一次。将其导出为当前终端的 `MEMODOCK_TOKEN` 环境变量。以下示例需要 `items:write` 权限，每条新记录生成一个幂等键。重试同一条记录时请复用原键。
+
+```bash
+capture_id=$(node -p 'crypto.randomUUID()')
+curl --fail-with-body http://localhost:3000/api/v1/items \
+  -H "Authorization: Bearer $MEMODOCK_TOKEN" \
+  -H "Idempotency-Key: $capture_id" \
+  -H 'Content-Type: application/json' \
+  -d '{"title":"Reading notes","body":"orchard notebook","contentFormat":"markdown"}'
+```
+
+| 接口 | 用途 |
+| --- | --- |
+| `GET /api/v1/items/:id` | 用 `items:read` 读取已保存的条目。 |
+| `GET /api/v1/search?q=orchard&view=all` | 用 `search:read` 搜索账号内的内容。 |
+| `GET /api/v1/sync/status`、`GET /api/v1/sync/pull` | 用 `sync:read` 查看索引状态和拉取变更。 |
+| `POST /api/v1/sync/push` | 用 `sync:write` 提交队列事件。 |
+
+[路由定义](apps/api/src/routes.ts)涵盖认证、分享、问答、阅读状态、快照、内容整理、复习和评测。使用登录会话写入时，需携带 CSRF Cookie 和匹配的 `X-CSRF-Token` 请求头。参数校验失败会返回 HTTP 400，并提供 `error.code`、`error.requestId` 和字段详情。请求及响应示例见 [API 测试](apps/api/test/)。
+
+## 许可协议
+
+知迹采用 [MIT 许可协议](LICENSE)。第三方依赖各自遵循其原有许可协议。
