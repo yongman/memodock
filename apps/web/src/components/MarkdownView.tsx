@@ -45,7 +45,7 @@ function renderInline(text: string): ReactNode[] {
   return nodes;
 }
 
-function CodeBlock({ language, code }: { language: string; code: string }) {
+function CodeBlock({ language, code }: { language?: string; code: string }) {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
     try {
@@ -114,7 +114,7 @@ export function MarkdownView({
   }
 
   if (format === 'code') {
-    return <CodeBlock language="code" code={body} />;
+    return <CodeBlock code={body} />;
   }
 
   const lines = body.split('\n');

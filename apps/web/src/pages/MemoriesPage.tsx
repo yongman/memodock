@@ -109,7 +109,7 @@ export function MemoriesPage({ onStatus }: { onStatus: (message: string) => void
                   <p>{memory.content}</p>
                   <div className="memory-actions">
                     <time className="muted" dateTime={memory.updatedAt} title={new Date(memory.updatedAt).toLocaleString(locale)}>
-                      {t('Updated')}{formatRelativeDate(memory.updatedAt)}
+                      {formatRelativeDate(memory.updatedAt, 'updated')}
                     </time>
                     <button className="ghost-xs" disabled={busy} onClick={() => setDraft(memory)}><Icon name="edit" size={14} />{t('Edit')}</button>
                     <button className="ghost-xs" disabled={busy} onClick={() => void change(memory.id)}><Icon name="trash" size={14} />{t('Delete')}</button>

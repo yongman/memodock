@@ -29,6 +29,7 @@ export function Composer({
   const optionsId = useId();
   const fields = captureFields(draft);
   const { body, sourceUrl, type } = fields;
+  const placeholder = t('Jot down an idea, paste a link, or drop a file…');
 
   useEffect(() => {
     if (autoFocusSignal > 0) {
@@ -41,7 +42,7 @@ export function Composer({
     if (!el) return;
     el.style.height = 'auto';
     el.style.height = `${el.scrollHeight}px`;
-  }, [body]);
+  }, [body, placeholder]);
 
   const handleBodyKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (!event.nativeEvent.isComposing && (event.metaKey || event.ctrlKey) && event.key === 'Enter') {
@@ -136,7 +137,7 @@ export function Composer({
             value={body}
             onChange={(event) => setDraft(updateDraftBody(draft, event.target.value))}
             onKeyDown={handleBodyKeyDown}
-            placeholder={t('Jot down an idea, paste a link, or drop a file…')}
+            placeholder={placeholder}
             aria-label={t('Note body')}
             rows={1}
           />

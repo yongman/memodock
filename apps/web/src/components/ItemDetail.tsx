@@ -547,7 +547,7 @@ export function ItemDetail({
               <Icon name={itemTypeIcon(item.type)} size={13} />
               <span>{typeLabel(item.type)}</span>
             </span>
-            <span className="meta-time">{t('Updated')} {formatRelativeDate(item.updatedAt)}</span>
+            <span className="meta-time">{formatRelativeDate(item.updatedAt, 'updated')}</span>
           </div>
 
           <div className="detail-topbar-actions">

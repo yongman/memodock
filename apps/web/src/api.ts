@@ -157,13 +157,17 @@ const relativeDates = {
   'zh-CN': new Intl.RelativeTimeFormat('zh-CN')
 };
 
-export function formatRelativeDate(iso: string): string {
+export function formatRelativeDate(iso: string, context: 'standalone' | 'updated' = 'standalone'): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return '';
+  const diffMin = Math.floor((Date.now() - date.getTime()) / 60_000);
+  if (diffMin < 1) return context === 'updated' ? t('Updated just now') : t('Just now');
+  const time = formatElapsedTime(date, diffMin);
+  return context === 'updated' ? t('Updated {time}', { time }) : time;
+}
+
+function formatElapsedTime(date: Date, diffMin: number) {
   const relative = relativeDates[locale];
-  const diffMs = Date.now() - date.getTime();
-  const diffMin = Math.floor(diffMs / 60_000);
-  if (diffMin < 1) return t('Just now');
   if (diffMin < 60) return relative.format(-diffMin, 'minute');
   const diffHour = Math.floor(diffMin / 60);
   if (diffHour < 24) return relative.format(-diffHour, 'hour');

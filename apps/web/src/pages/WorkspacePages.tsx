@@ -1,4 +1,4 @@
-import { t, formatNumber, itemCount, matchCount, locale } from '../i18n.js';
+import { t, formatNumber, itemCount, matchCount, locale, RequestError } from '../i18n.js';
 import { FormEvent, useEffect, useState } from 'react';
 import { apiBase, request, typeLabel } from '../api.js';
 import { Icon } from '../components/Icons.js';
@@ -523,7 +523,7 @@ export function EvaluationsPage({ onStatus }: { onStatus: (message: string) => v
       await load();
       onStatus(t('Question set imported'));
     } catch (error) {
-      onStatus(error instanceof Error ? error.message : t('Could not import question set'));
+      onStatus(t(error instanceof RequestError ? error.source : 'Choose a valid JSON question set.'));
     }
   };
 

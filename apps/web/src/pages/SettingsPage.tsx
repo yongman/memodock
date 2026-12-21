@@ -1,4 +1,4 @@
-import { t, providerLabel } from '../i18n.js';
+import { t, providerLabel, locale } from '../i18n.js';
 import { LanguageSelect } from '../components/LanguageSelect.js';
 import { FormEvent, useEffect, useState } from 'react';
 import { apiBase, request } from '../api.js';
@@ -386,8 +386,8 @@ export function SettingsPage({
           <p className="muted small-copy">{t('Export all your items, tags, and collections, or restore a JSON, Markdown, or ZIP backup.')}</p>
           <div className="export-actions">
             <a className="secondary-button" href={`${apiBase}/api/v1/export?format=json`}>{t('Export JSON')}</a>
-            <a className="secondary-button" href={`${apiBase}/api/v1/export?format=markdown`}>{t('Export Markdown')}</a>
-            <a className="secondary-button" href={`${apiBase}/api/v1/account/backup?format=zip`}>{t('Download full ZIP backup')}</a>
+            <a className="secondary-button" href={`${apiBase}/api/v1/export?format=markdown&language=${locale}`}>{t('Export Markdown')}</a>
+            <a className="secondary-button" href={`${apiBase}/api/v1/account/backup?format=zip&language=${locale}`}>{t('Download full ZIP backup')}</a>
           </div>
           <label className="import-drop">
             <Icon name="file" size={18} />

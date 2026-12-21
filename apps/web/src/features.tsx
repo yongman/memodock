@@ -1,4 +1,4 @@
-import { t, formatNumber, locale } from './i18n.js';
+import { t, formatNumber, locale, RequestError } from './i18n.js';
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from './components/Icons.js';
 import type { Requester } from './types.js';
@@ -98,7 +98,7 @@ export function VoiceCapture({
           onStatus(t('Voice draft saved with the original audio'));
           onSaved();
         } catch (error) {
-          onStatus(error instanceof Error ? error.message : t('Could not save voice draft'));
+          onStatus(t(error instanceof RequestError ? error.source : 'Could not save voice draft'));
         }
       };
       const recognition = new SpeechRecognition();
@@ -119,8 +119,14 @@ export function VoiceCapture({
       recognition.start();
       setRecording(true);
       onStatus(t('Recording and transcribing. Select Stop when finished.'));
-    } catch (error) {
-      onStatus(error instanceof Error ? error.message : t('Cannot access the microphone'));
+    } catch {
+      const recorder = recorderRef.current;
+      if (recorder) {
+        recorder.onstop = null;
+        if (recorder.state !== 'inactive') recorder.stop();
+      }
+      streamRef.current?.getTracks().forEach(track => track.stop());
+      onStatus(t('Cannot access the microphone'));
     }
   };
 

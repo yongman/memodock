@@ -4015,9 +4015,6 @@ label.icon-tool-btn:focus-within {
   .metric-grid {
     grid-template-columns: 1fr;
   }
-  .filter-grid {
-    grid-template-columns: 1fr 1fr;
-  }
   .detail-panel {
     top: auto;
     right: 0;
@@ -4078,6 +4075,9 @@ label.icon-tool-btn:focus-within {
 }
 
 @media (max-width: 420px) {
+  .filter-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
   label.icon-tool-btn span,
   .voice-capture-inline .icon-tool-btn span {
     position: absolute;

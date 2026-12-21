@@ -31,15 +31,31 @@ async function exercise(language, width) {
   async function fits() {
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   }
-  async function navigate(name) {
+  async function navigate(name, advanced = false) {
     if (width < 768) await page.locator('.mobile-menu-btn').click();
+    if (advanced) await page.locator('.sidebar-label-toggle:visible[aria-expanded=false]').click();
     await page.locator('.nav-item:visible').getByText(name, { exact: true }).click();
   }
+  async function expectToast(message) {
+    await page.locator('.toast').getByText(message, { exact: true }).click();
+  }
   try {
+    await page.addInitScript(() => {
+      window.SpeechRecognition ??= class {};
+      navigator.mediaDevices.getUserMedia = async () => {
+        throw new DOMException('Requested device not found', 'NotFoundError');
+      };
+    });
     await page.goto('/');
     assert.equal(await header.inputValue(), language);
     assert.equal(await page.title(), chinese ? '知迹 · MemoDock' : 'MemoDock');
     const body = page.locator('.composer-body');
+    for (const next of [other, language]) {
+      await header.selectOption(next);
+      assert.ok(await body.evaluate(el => el.clientHeight >= el.scrollHeight), `${next} placeholder at ${width}px`);
+    }
+    await page.locator('.voice-capture-inline button').click();
+    await expectToast(chinese ? '无法访问麦克风' : 'Cannot access the microphone');
     const original = 'orchard memo 收件箱 {title}';
     await body.fill(original);
     await header.selectOption(other);
@@ -47,11 +63,14 @@ async function exercise(language, width) {
     assert.equal(await page.locator('html').getAttribute('lang'), other);
     await header.selectOption(language);
     assert.deepEqual(writes, []);
+    await button(chinese ? '更多选项' : 'More options').click();
+    await page.locator('.composer-meta-bar select').first().selectOption('code');
     await button(chinese ? '保存笔记' : 'Save note').click();
     const card = page.locator('.item-card').first();
     await card.waitFor();
     await fits();
     await card.click();
+    assert.equal(await dialog.locator('.md-code-header > span').innerText(), chinese ? '代码' : 'Code');
     await button(chinese ? '编辑' : 'Edit').click();
     const editor = dialog.locator('.detail-editor');
     const updated = `${original} edited`;
@@ -66,7 +85,7 @@ async function exercise(language, width) {
     await button(chinese ? '保存新版本' : 'Save new version').click();
     await dialog.getByText(chinese ? '整理 & 历史' : 'Organize & history').click();
     await button(chinese ? '生成只读分享链接' : 'Create read-only link').click();
-    const url = await dialog.locator('code').innerText();
+    const url = await dialog.locator('.copy-token-box code').innerText();
     const share = await page.context().newPage();
     await share.goto(url);
     assert.match(await share.locator('.share-body-wrap').innerText(), /orchard memo 收件箱 \{title\} edited/);
@@ -82,7 +101,19 @@ async function exercise(language, width) {
     await page.locator('.chat-composer textarea').fill('orchard');
     await page.locator('.chat-composer button').click();
     assert.ok((await page.locator('.citation-card small').first().innerText()).includes(updated));
-    assert.match(await page.locator('.assistant .chat-bubble').innerText(), chinese ? /基于 MemoDock/ : /Evidence from/);
+    const answer = await page.locator('.assistant .chat-bubble').innerText();
+    assert.match(answer, chinese ? /基于 MemoDock/ : /Evidence from/);
+    const citation = page.locator('.citation-card strong').first();
+    assert.equal(await citation.innerText(), chinese ? '未命名笔记' : 'Untitled note');
+    await header.selectOption(other);
+    assert.equal(await citation.innerText(), chinese ? 'Untitled note' : '未命名笔记');
+    await button(chinese ? 'New chat' : '新对话').click();
+    await page.getByRole('button', { name: chinese ? /Chat history/ : /历史对话/ }).click();
+    await page.locator('.ai-history-item').first().click();
+    assert.equal(await citation.innerText(), chinese ? 'Untitled note' : '未命名笔记');
+    assert.equal(await page.locator('.assistant .chat-bubble').innerText(), answer);
+    assert.equal(await page.locator('.citation-card small').first().innerText(), updated);
+    await header.selectOption(language);
     await fits();
     await page.locator('.citation-card').first().click();
     await button(chinese ? '关闭内容详情' : 'Close item details').click();
@@ -98,8 +129,33 @@ async function exercise(language, width) {
       await label.waitFor();
       await header.selectOption(language);
     }
+    await navigate(chinese ? '智能视图' : 'Smart views');
+    await page.locator('.smart-view-builder input[type=date]').first().waitFor();
+    if (width < 768) {
+      await page.setViewportSize({ width: 320, height: 812 });
+      await fits();
+      await page.setViewportSize({ width, height: 812 });
+    }
+    await navigate(chinese ? 'AI 评测' : 'AI evaluations', true);
+    const importSet = async content => {
+      await page.locator('.evaluation-import input').setInputFiles({
+        name: 'questions.json', mimeType: 'application/json', buffer: Buffer.from(content)
+      });
+      await page.locator('.evaluation-import button').click();
+    };
+    await importSet('{');
+    await expectToast(chinese ? '请选择有效的 JSON 问题集。' : 'Choose a valid JSON question set.');
+    await importSet('[]');
+    await expectToast(chinese ? '请检查输入内容后重试。' : 'Check the fields and try again.');
     await navigate(chinese ? '设置' : 'Settings');
     await page.getByRole('tab', { name: chinese ? '数据导出与迁移' : 'Import & export' }).click();
+    const [markdown] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByText(chinese ? '导出 Markdown' : 'Export Markdown').click()
+    ]);
+    const text = await readFile(await markdown.path(), 'utf8');
+    assert.ok(text.startsWith(chinese ? '# 未命名笔记\n\n\n创建时间：' : '# Untitled note\n\n\nCreated: '));
+    assert.ok(text.endsWith(updated));
     const [download] = await Promise.all([
       page.waitForEvent('download'),
       page.getByText(chinese ? '导出 JSON' : 'Export JSON').click()
@@ -132,7 +188,7 @@ async function exercise(language, width) {
     await page.context().setOffline(false);
     await page.waitForFunction(() => localStorage.getItem('memodock-offline-queue') === '[]');
     assert.deepEqual(errors, []);
-    console.log(`PASS ${language}, ${width}px: capture, edit, share, search, citations, collections, tags, import/export, settings, offline sync`);
+    console.log(`PASS ${language}, ${width}px: capture, voice errors, code, edit, share, search, citations, history, collections, tags, smart views, evaluations, import/export, settings, offline sync`);
   } finally {
     await page.context().setOffline(false);
     const cleanup = await page.request.delete('/api/v1/auth/account', {
