@@ -33,7 +33,8 @@ export async function getPrivacyPolicy(ownerId: string): Promise<PrivacyPolicy> 
 }
 
 export function canSendToCloud(policy: PrivacyPolicy, privacyClass: PrivacyClass) {
-  return policy.cloudAllowed && (policy.cloudContentScope === 'all' || privacyClass === 'standard');
+  if (!policy.cloudAllowed || policy.localFirst) return false;
+  return privacyClass === 'standard' || (privacyClass === 'sensitive' && policy.cloudContentScope === 'all');
 }
 
 export function normalizePrivacyClass(value: unknown, fallback: PrivacyClass = defaultPolicy.defaultPrivacyClass): PrivacyClass {

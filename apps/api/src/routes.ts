@@ -18,7 +18,7 @@ import {
   safeAttachmentFilename
 } from './security.js';
 import { createSession, destroySession, hashPassword, requireSessionUser, requireUser, verifyPassword } from './auth.js';
-import { getPrivacyPolicy, normalizePrivacyClass, type PrivacyClass } from './privacy.js';
+import { getPrivacyPolicy, normalizePrivacyClass, type PrivacyClass, type PrivacyPolicy } from './privacy.js';
 import { createEmbeddingForProvider, getProviderConfig, providerFingerprint } from './providers.js';
 import {
   applySiteTemplate,
@@ -48,7 +48,7 @@ const itemSchema = z.object({
   captureMethod: z.string().trim().min(1).max(80).default('web'),
   capture: z.object({
     author: z.string().optional(),
-    published_at: z.string().optional(),
+    published_at: z.string().nullish(),
     site_name: z.string().optional(),
     selection_text: z.string().optional(),
     selection_context: z.string().optional(),
@@ -369,6 +369,17 @@ async function findItems(ownerId: string, input: SearchInput) {
   return result.rows;
 }
 
+async function findEvidence(ownerId: string, input: SearchInput) {
+  const rows = await findItems(ownerId, input);
+  return rows.map((item) => ({
+    id: item.id as string,
+    title: item.title as string,
+    body: item.body as string,
+    sourceUrl: item.sourceUrl as string | null,
+    privacyClass: item.privacyClass as PrivacyClass
+  }));
+}
+
 async function createSyncEvent(client: import('pg').PoolClient, ownerId: string, entityType: string, entityId: string | null, operation: string, payload: unknown) {
   await client.query(
     `INSERT INTO sync_events (owner_id, client_event_id, entity_type, entity_id, operation, payload, status, processed_at)
@@ -401,8 +412,10 @@ function exportMarkdown(items: Array<{ title: string; body: string; sourceUrl?: 
   ].join('\n')).join('\n\n---\n\n');
 }
 
-async function embeddingForItem(ownerId: string, title: string, body: string) {
-  const result = await createEmbeddingForProvider(ownerId, `${title}\n${body}`);
+async function embeddingForItem(
+  ownerId: string, title: string, body: string, privacyClass: PrivacyClass, policy?: PrivacyPolicy
+) {
+  const result = await createEmbeddingForProvider(ownerId, `${title}\n${body}`, privacyClass, policy);
   if (result.dimensions !== EMBEDDING_DIMENSIONS) {
     return {
       vector: vectorLiteral(`${title}\n${body}`),
@@ -894,7 +907,7 @@ export async function registerRoutes(app: FastifyInstance) {
       ...(capture?.extraction_error ? { extractionError: capture.extraction_error } : {})
     };
     const source = normalizedSource(input.sourceUrl);
-    const embedding = await embeddingForItem(user.id, input.title, input.body);
+    const embedding = await embeddingForItem(user.id, input.title, input.body, privacyClass, policy);
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
@@ -1084,7 +1097,7 @@ export async function registerRoutes(app: FastifyInstance) {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      const embedding = await embeddingForItem(user.id, nextTitle, nextBody);
+      const embedding = await embeddingForItem(user.id, nextTitle, nextBody, nextPrivacyClass);
       const result = await client.query(
         `UPDATE knowledge_items
          SET title = $1, body = $2, content_format = $3, source_url = $4, normalized_url = $5,
@@ -1716,20 +1729,10 @@ export async function registerRoutes(app: FastifyInstance) {
       collectionId: z.string().uuid().optional(),
       tagId: z.string().uuid().optional()
     }).parse(request.body);
-    const evidenceRows = await findItems(user.id, {
+    const evidence = await findEvidence(user.id, {
       q: input.question, view: input.view, collectionId: input.collectionId, tagId: input.tagId,
       limit: 8, offset: 0
     });
-    const evidence = evidenceRows.map((item) => ({
-      id: item.id as string,
-      title: item.title as string,
-      body: item.body as string,
-      sourceUrl: item.sourceUrl as string | null,
-      sourceTitle: item.title as string,
-      sourceDomain: item.sourceDomain as string | null,
-      score: Number(item.score ?? 0),
-      privacyClass: item.privacyClass as PrivacyClass
-    }));
     const generated = await answerWithEvidence(user.id, input.question, evidence);
     const client = await pool.connect();
     try {
@@ -1831,7 +1834,7 @@ export async function registerRoutes(app: FastifyInstance) {
       if (currentRevision.rows[0].revisionNumber !== draft.baseRevision) {
         throw new AppError('draft_conflict', 'The note changed after this preview was generated', 409);
       }
-      const embedding = await embeddingForItem(user.id, draft.proposedTitle, draft.proposedBody);
+      const embedding = await embeddingForItem(user.id, draft.proposedTitle, draft.proposedBody, item.privacyClass);
       const nextRevision = draft.baseRevision + 1;
       const updated = await client.query(
         `UPDATE knowledge_items
@@ -2418,23 +2421,16 @@ export async function registerRoutes(app: FastifyInstance) {
     try {
       for (const question of questions.rows) {
         const startedAt = Date.now();
-        const evidenceRows = await findItems(user.id, {
+        const evidence = await findEvidence(user.id, {
           q: question.question, view: 'all', limit: 10, offset: 0
         });
-        const evidence = evidenceRows.map((item) => ({
-          id: item.id as string,
-          title: item.title as string,
-          body: item.body as string,
-          sourceUrl: item.sourceUrl as string | null,
-          sourceTitle: item.title as string,
-          sourceDomain: item.sourceDomain as string | null
-        }));
         const generated = await answerWithEvidence(user.id, question.question, evidence);
+        const citedEvidence = evidence.filter((item) => generated.evidenceIds.includes(item.id));
         const expected = question.expectedItemIds as string[];
         const retrievedIds = evidence.map((item) => item.id);
         const intersection = retrievedIds.filter((id) => expected.includes(id));
         const recall = expected.length ? intersection.length / expected.length : null;
-        const citationCorrect = expected.length ? intersection.length > 0 : null;
+        const citationCorrect = expected.length ? generated.evidenceIds.some((id) => expected.includes(id)) : null;
         const abstained = evidence.length === 0;
         const latency = Date.now() - startedAt;
         if (recall !== null) recallTotal += recall;
@@ -2453,7 +2449,7 @@ export async function registerRoutes(app: FastifyInstance) {
             user.id, runId, question.id, generated.answer, retrievedIds, recall,
             citationCorrect, abstained, latency,
             JSON.stringify({ keyword: true, vector: true, hybrid: true }),
-            JSON.stringify(evidence.map((item) => ({ itemId: item.id, title: item.title, excerpt: item.body.slice(0, 360) })))
+            JSON.stringify(citedEvidence.map((item) => ({ itemId: item.id, title: item.title, excerpt: item.body.slice(0, 360) })))
           ]
         );
       }
@@ -2993,7 +2989,7 @@ export async function registerRoutes(app: FastifyInstance) {
             const policy = await getPrivacyPolicy(user.id);
             const privacyClass = normalizePrivacyClass(itemInput.privacyClass, policy.defaultPrivacyClass);
             const source = normalizedSource(itemInput.sourceUrl);
-            const embedding = await embeddingForItem(user.id, itemInput.title, itemInput.body);
+            const embedding = await embeddingForItem(user.id, itemInput.title, itemInput.body, privacyClass, policy);
             const created = await client.query(
               `INSERT INTO knowledge_items
                 (owner_id, title, body, type, content_format, source_url, normalized_url, source_domain,
@@ -3022,7 +3018,7 @@ export async function registerRoutes(app: FastifyInstance) {
             const nextTitle = patch.title ?? existing.title;
             const nextBody = patch.body ?? existing.body;
             const nextPrivacyClass = normalizePrivacyClass(patch.privacyClass, existing.privacyClass as PrivacyClass);
-            const embedding = await embeddingForItem(user.id, nextTitle, nextBody);
+            const embedding = await embeddingForItem(user.id, nextTitle, nextBody, nextPrivacyClass);
             await client.query(
               `UPDATE knowledge_items
                SET title = $1, body = $2, is_favorite = $3, status = $4, embedding = $5::vector,
@@ -3142,7 +3138,7 @@ export async function registerRoutes(app: FastifyInstance) {
         const policy = await getPrivacyPolicy(user.id);
         const privacyClass = normalizePrivacyClass(input.privacyClass, policy.defaultPrivacyClass);
         const source = normalizedSource(input.sourceUrl);
-        const embedding = await embeddingForItem(user.id, input.title, input.body);
+        const embedding = await embeddingForItem(user.id, input.title, input.body, privacyClass, policy);
         const created = await client.query(
           `INSERT INTO knowledge_items
             (owner_id, title, body, type, content_format, source_url, normalized_url, source_domain,

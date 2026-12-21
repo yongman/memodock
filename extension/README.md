@@ -20,21 +20,23 @@
 2. 打开 `chrome://extensions` 或 `edge://extensions`。
 3. 开启开发者模式。
 4. 点击“加载已解压的扩展程序”，选择 `extension/` 目录。
-5. 点击扩展设置，填写 API 根地址和可选的 Bearer Token。
-6. 回到任意网页，使用 Popup、右键菜单或快捷键完成剪藏。
+5. 在 MemoDock 的「设置 → 开放 API Token」创建并复制 Token。打开扩展设置，填写服务根地址和 Token。使用本机 Compose 时填 `http://localhost:3000`，宿主机开发时填 `http://localhost:4000`。
+6. 打开 `https://example.com/`，在扩展弹窗点击「仅 URL」，到收件箱查看「Example Domain」。也可以点击「整页正文」，或选中文字后右键选择「保存选区到 MemoDock」。三种方式都支持没有发布日期的网页。
+7. 如果旧版 API 因缺少日期返回 400，升级 API 后点击弹窗中的「重试失败项」。扩展会用原来的幂等键重发队列记录。
 
 首次保存 API 地址时，Chrome/Edge 会请求该地址的访问权限。扩展使用可选 host permission，只申请配置的 API origin。
 
 默认 API 地址是 `http://localhost:4000`。扩展会请求以下路径：
 
 - `GET /healthz`
+- `GET /api/v1/auth/me`
 - `GET /api/v1/collections`
 - `GET /api/v1/tags`
 - `POST /api/v1/items`
 
 ## Capture API 契约
 
-扩展使用 JSON 请求体和 `Idempotency-Key` 请求头，并以 `credentials: include` 发送当前 MemoDock session cookie。基础 API 接受 `title`、`body`、`type`、`sourceUrl` 和 `idempotencyKey`。扩展同时附带完整的 `capture` 对象，供支持来源增强的 API 版本保存。
+扩展使用 JSON 请求体和 `Idempotency-Key` 请求头，配置 Token 后附带 `Authorization: Bearer …`，并以 `credentials: include` 请求发送会话 Cookie。请求体包含 `title`、`body`、`type`、`sourceUrl`、`idempotencyKey` 和下方示例中的 `capture` 对象。
 
 ```json
 {
@@ -61,19 +63,9 @@
 }
 ```
 
-当前基础 API 版本会把正文保存到 `knowledge_items.body`，把原始 URL 保存到 `knowledge_items.source_url`。`capture` 中的作者、发布时间、规范化 URL、快照、选区上下文、标签和截图需要后续 capture-aware API route 持久化。扩展会在客户端队列中完整保留这些字段，直到服务端接受成功。
+当前[条目接口](../apps/api/src/routes.ts)保存标题、正文和来源 URL，自行规范化 URL，并读取 `capture` 中的作者、站点、剪藏方式、选区和上下文。提交 `snapshot_html` 时会创建首版快照。`capture.published_at` 接受字符串、`null` 或省略。扩展队列还包含发布时间、集合、标签、备注和截图，但该接口不会自动把这些嵌套字段写入条目或附件。
 
-服务端可以返回 HTTP 200 或 202，并使用下面任意字段表示处理状态：
-
-```json
-{
-  "id": "knowledge-item-id",
-  "processing_status": "processing",
-  "message": "Capture accepted"
-}
-```
-
-扩展将 `indexed`、`completed` 视为完成，将 `processing` 视为已落地且等待索引。HTTP 409 或返回 `status: "duplicate"` 会显示为重复。`408`、`425`、`429` 和 `5xx` 会进入指数退避队列，其他错误会保留失败原因并等待手动重试。
+首次创建成功返回 HTTP 201。在幂等键有效期内重发相同请求会返回 HTTP 200 和原条目。扩展成功后移除队列记录，弹窗可能显示「已保存，正在索引」，可在收件箱确认结果。`408`、`425`、`429` 和 `5xx` 会进入指数退避队列，其他 HTTP 错误会保留失败原因并等待手动重试。
 
 网页内容被当作不可信输入处理。注入的快照会移除脚本、样式、iframe、对象、canvas、事件属性和 `javascript:` 链接，API 服务端仍必须对 HTML 和 Markdown 做最终清洗。
 
@@ -110,6 +102,6 @@ npm run test:extension
 ## 已知限制
 
 - 账号登录和 Token 生命周期由 MemoDock API 负责。扩展只保存用户手动配置的 Bearer Token，不会把 API Key 写入网页上下文。
-- API 服务需要允许 `chrome-extension://<extension-id>` 的 CORS origin，并允许携带 session cookie。基础 API 当前默认只允许 Web origin，因此部署扩展时需要把扩展 origin 加入 CORS allowlist，或为扩展提供等价的认证入口。
+- 扩展的后台服务通过浏览器授予的站点访问权限请求 API。若更换服务地址，请重新保存设置、授权新地址并测试连接。
 - 站点模板、复杂动态页面的正文识别和服务端索引由 API/后续处理任务负责。扩展提供通用 DOM 清洗和失败回退。
 - Screenshot 使用当前可见视口，长页面截图拼接需要后续版本支持。

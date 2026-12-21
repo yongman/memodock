@@ -3,6 +3,8 @@ import test from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { buildApp } from '../src/server.js';
 import { pool } from '../src/db.js';
+import { config } from '../src/config.js';
+import { EMBEDDING_DIMENSIONS } from '../src/embedding.js';
 
 const enabled = process.env.MEMODOCK_INTEGRATION_TESTS === '1';
 
@@ -23,6 +25,114 @@ async function register(app: Awaited<ReturnType<typeof buildApp>>, displayName: 
   });
   assert.equal(response.statusCode, 201);
   return { email, cookie: sessionCookie(response), csrfToken: response.json().csrfToken as string };
+}
+
+for (const cloudContentScope of ['standard_only', 'all']) {
+  test(`indexing, Q&A and evaluations respect ${cloudContentScope}`, { skip: !enabled }, async (t) => {
+    const app = await buildApp();
+    const owner = await register(app, 'Privacy');
+    const headers = { cookie: owner.cookie, 'x-csrf-token': owner.csrfToken };
+    const previousHosts = config.OLLAMA_ALLOWED_HOSTS;
+    config.OLLAMA_ALLOWED_HOSTS = '127.0.0.1';
+    t.after(async () => {
+      config.OLLAMA_ALLOWED_HOSTS = previousHosts;
+      await pool.query('DELETE FROM users WHERE email = $1', [owner.email]);
+      await app.close();
+    });
+
+    const prompts: string[] = [];
+    const embeddings: string[] = [];
+    t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+      const request = JSON.parse(String(init.body));
+      if (url.endsWith('/embeddings')) {
+        embeddings.push(request.input);
+        return Response.json({ data: [{ embedding: Array(EMBEDDING_DIMENSIONS).fill(1) }] });
+      }
+      prompts.push(JSON.stringify(request.messages));
+      return Response.json({ choices: [{ message: { content: 'Mock answer' } }] });
+    });
+    const provider = await app.inject({
+      method: 'PUT', url: '/api/v1/settings/providers/ollama', headers,
+      payload: { baseUrl: 'http://127.0.0.1:11434', model: 'chat', embeddingModel: 'embed' }
+    });
+    assert.equal(provider.statusCode, 200);
+    const setPolicy = async (cloudAllowed: boolean, localFirst: boolean) => {
+      const response = await app.inject({
+        method: 'PUT', url: '/api/v1/settings/privacy', headers,
+        payload: { cloudAllowed, localFirst, cloudContentScope, defaultPrivacyClass: 'standard' }
+      });
+      assert.equal(response.statusCode, 200);
+    };
+    await setPolicy(true, false);
+    const question = 'privacyfixture';
+    const classes = ['standard', 'sensitive', 'local_only'];
+    const allowed = cloudContentScope === 'all' ? ['standard', 'sensitive'] : ['standard'];
+    const ids = new Map<string, string>();
+    for (const privacyClass of classes) {
+      const item = await app.inject({
+        method: 'POST', url: '/api/v1/items', headers,
+        payload: { title: question, body: `excerpt-${privacyClass}`, privacyClass }
+      });
+      assert.equal(item.statusCode, 201);
+      ids.set(privacyClass, item.json().item.id);
+    }
+    const imported = await app.inject({
+      method: 'POST', url: '/api/v1/evaluations/sets/import', headers,
+      payload: { name: 'Privacy', questions: [{ question, expectedItemIds: [ids.get('local_only')] }] }
+    });
+    assert.equal(imported.statusCode, 201);
+    const evaluate = () => app.inject({
+      method: 'POST', url: '/api/v1/evaluations/runs', headers, payload: { setId: imported.json().setId }
+    });
+    const ask = await app.inject({ method: 'POST', url: '/api/v1/ai/ask', headers, payload: { question } });
+    assert.equal(ask.statusCode, 200);
+    const run = await evaluate();
+    assert.equal(run.statusCode, 200);
+    assert.equal(prompts.length, 2);
+    for (const prompt of prompts) {
+      for (const privacyClass of classes) {
+        assert.equal(prompt.includes(`excerpt-${privacyClass}`), allowed.includes(privacyClass), prompt);
+      }
+    }
+    assert.deepEqual(embeddings, allowed.map((name) => `${question}\nexcerpt-${name}`));
+    const detail = await app.inject({
+      method: 'GET', url: `/api/v1/evaluations/runs/${run.json().runId}`, headers
+    });
+    const result = detail.json().results[0];
+    assert.equal(Number(result.recallAt10), 1);
+    assert.equal(result.citationCorrect, false);
+    const allowedIds = new Set(allowed.map((name) => ids.get(name)));
+    for (const citations of [ask.json().message.citations, result.citations]) {
+      const citedIds = citations.map((citation: { itemId: string }) => citation.itemId);
+      assert.deepEqual(new Set(citedIds), allowedIds);
+    }
+
+    for (const [cloudAllowed, localFirst] of [[false, false], [true, true]]) {
+      await setPolicy(cloudAllowed, localFirst);
+      const update = await app.inject({
+        method: 'PATCH', url: `/api/v1/items/${ids.get('standard')}`, headers, payload: { body: 'private edit' }
+      });
+      assert.equal(update.statusCode, 200);
+      const local = await evaluate();
+      assert.equal(local.statusCode, 200);
+      assert.equal(local.json().metrics.citationAccuracy, 1);
+      assert.equal(prompts.length, 2);
+      assert.equal(embeddings.length, allowed.length);
+    }
+
+    await setPolicy(true, false);
+    for (const name of allowed) {
+      const update = await app.inject({
+        method: 'PATCH', url: `/api/v1/items/${ids.get(name)}`, headers, payload: { privacyClass: 'local_only' }
+      });
+      assert.equal(update.statusCode, 200);
+    }
+    const localOnly = await app.inject({ method: 'POST', url: '/api/v1/ai/ask', headers, payload: { question } });
+    assert.equal(localOnly.json().processing.channel, 'local');
+    assert.equal((await evaluate()).statusCode, 200);
+    assert.equal(prompts.length, 2);
+    assert.equal(embeddings.length, allowed.length);
+  });
 }
 
 test('privacy, API token scopes and sharing boundaries are enforceable', { skip: !enabled }, async () => {

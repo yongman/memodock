@@ -12,9 +12,9 @@ node scripts/compose-smoke.mjs
 docker compose run --rm --no-deps -T --entrypoint /bin/sh storage-init < scripts/storage-check.sh
 ```
 
-The generator creates `.env` mode 0600 with random, URL-safe credentials and refuses to overwrite an existing file. It does not print secrets. `.env*` and backups are excluded from the Docker context and Git (except the public template). If Node is unavailable, copy `.env.example` to `.env`, fill its three empty secrets with independently generated URL-safe random values, and restrict permissions manually. Do not commit credentials, environment dumps or rendered `docker compose config` output.
+The generator creates `.env` mode 0600 with random, URL-safe credentials and refuses to overwrite an existing file. It does not print secrets. `.env*` and backups are excluded from the Docker context and Git (except the public template). For manual setup, copy `.env.example` to a private `.env`, generate independent values for `POSTGRES_PASSWORD`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `API_TOKEN_SECRET` and `PROVIDER_ENCRYPTION_KEY`, and use the matching password in `DATABASE_URL`. Follow the format requirements in the template. Do not commit credentials, environment dumps or rendered `docker compose config` output.
 
-Web is `http://localhost:3000`; nginx proxies `/api/` and `/healthz` to API on the internal Compose bridge. DB, API, MinIO API and MinIO console have **no host ports**. Change `WEB_PORT` and `WEB_ORIGIN` together for port conflicts, e.g. 3100 and `http://localhost:3100`; run smoke with `SMOKE_BASE_URL=http://localhost:3100`. Use a different `COMPOSE_PROJECT_NAME` for isolated instances; it also controls named-volume identity. A new project name means a different database, not data migration.
+Open `http://localhost:3000`. Nginx proxies `/api/` and `/healthz` on the internal Compose bridge. The database, API and MinIO remain private. If you change `WEB_PORT` to 3100, set `WEB_ORIGIN`, `PUBLIC_APP_ORIGIN` and the smoke script's `SMOKE_BASE_URL` to `http://localhost:3100`. For an isolated instance, set a unique `COMPOSE_PROJECT_NAME` in `.env` or the shell before starting Compose. The volume names interpolate this variable directly, so `-p` alone can reuse an existing database and bucket.
 
 Startup ordering: healthy PostgreSQL → one-shot SQL migrations; healthy MinIO → one-shot private bucket initialization; both successful → API readiness → Web readiness. One-shot containers exiting 0 is expected. Current indexing is synchronous in API transactions, so there is **no asynchronous job consumer to run**. The `processing_jobs` table is not a working queue/worker implementation. Future asynchronous extraction/OCR must add a real consumer before being advertised.
 
@@ -49,11 +49,11 @@ Settings UI/API supports per-user providers. Keys are never returned to Web and 
 
 ### Extension and Android clients
 
-Set the extension server URL to the public **Web origin**, not internal `api:4000` or a localhost URL on a different device. HTTPS is required for remote PWA installation/share targets. This branch deploys the Web/API from PR #4; extension PR #3 and Android PR #2 are separate implementations and are **not integrated here**. Their API/payload compatibility and the final combined client paths must be checked in the integration phase. A done issue does not mean its PR is merged.
+Set the [Chromium extension](../extension/README.md) server URL to the **Web origin** reachable from the browser. Use HTTPS for remote PWA installation. Android users can capture directly in the inbox. The deployed React service worker handles GET requests only. See [platform support](../docs/cross-platform.md) for the distinction between the Compose build and the standalone share receiver.
 
 ## HTTPS / production boundary
 
-Use a TLS reverse proxy on the same host, forwarding the public domain to `127.0.0.1:3000`. Set `NODE_ENV=production` and `WEB_ORIGIN=https://knowledge.example.com`, recreate API, and verify that browser login sets a Secure cookie. For a proxy in another container, use a shared network or explicit host-gateway route; its own `127.0.0.1` is not the Docker host. Keep public MinIO, PostgreSQL and API ports closed. Secure-cookie behavior, certificate provisioning and real Android/browser hardware were not validated here. No live host/domain deployment was requested or performed.
+Use a TLS reverse proxy on the same host, forwarding the public domain to `127.0.0.1:3000`. Set `NODE_ENV=production` and point both `WEB_ORIGIN` and `PUBLIC_APP_ORIGIN` at the HTTPS origin, such as `https://knowledge.example.com`. Recreate the API and verify that browser login sets a Secure cookie. For a proxy in another container, use a shared network or explicit host-gateway route. Keep public MinIO, PostgreSQL and API ports closed.
 
 This is not yet a public multi-tenant production-hardening claim: account registration is open, authentication lacks rate limiting, cloud/provider policy and secret-at-rest controls need the independent security review. Loopback default is intentional. Avoid public exposure before that review.
 
@@ -105,6 +105,7 @@ npm run build
 docker compose run --rm --no-deps \
   -v "$PWD/apps/api/test:/app/apps/api/test:ro" \
   -v "$PWD/apps/api/src:/app/apps/api/src:ro" \
+  -v "$PWD/extension/src:/app/extension/src:ro" \
   -e MEMODOCK_INTEGRATION_TESTS=1 api npm test
 ```
 

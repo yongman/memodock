@@ -7,10 +7,7 @@ type Evidence = {
   title: string;
   body: string;
   sourceUrl?: string | null;
-  sourceTitle?: string | null;
-  sourceDomain?: string | null;
-  score?: number;
-  privacyClass?: PrivacyClass;
+  privacyClass: PrivacyClass;
 };
 
 function untrustedEvidence(evidence: Evidence[]) {
@@ -66,9 +63,8 @@ function openAiMessages(question: string, evidence: Evidence[]): ChatMessage[] {
 
 export async function answerWithEvidence(ownerId: string, question: string, evidence: Evidence[]) {
   const [setting, policy] = await Promise.all([getProviderConfig(ownerId), getPrivacyPolicy(ownerId)]);
-  const cloudEvidence = evidence.filter((item) => canSendToCloud(policy, item.privacyClass ?? 'standard'));
-  const useCloud = !policy.localFirst
-    && setting.provider !== 'none'
+  const cloudEvidence = evidence.filter((item) => canSendToCloud(policy, item.privacyClass));
+  const useCloud = setting.provider !== 'none'
     && Boolean(setting.chatModel)
     && cloudEvidence.length > 0;
   const selectedEvidence = useCloud ? cloudEvidence : evidence;
