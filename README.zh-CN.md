@@ -30,6 +30,14 @@ docker compose up -d --build --wait --wait-timeout 180
 
 打开[健康检查](http://localhost:3000/healthz)，确认返回的 JSON 中 `database` 为 `ok`。运行 `docker compose ps -a` 可查看各服务状态。数据库迁移和存储桶初始化完成后，对应容器会以状态码 0 退出。用 `docker compose down` 停止服务并保留数据卷。加上 `-v` 会删除卷中的数据。
 
+## 界面语言
+
+在登录页、工作区顶栏或「设置 → 外观与 AI 模型 → 语言」选择 **简体中文** 或 **English**。笔记详情和公开分享页也有语言菜单。切换时可保留未保存的编辑、原文、引用和离线队列。新生成的本地证据回答跟随界面语言，外部模型的回答语言由服务商决定。
+
+网页、已安装的 PWA 和独立分享示例首次使用时读取浏览器首选语言。中文环境使用简体中文，其余环境默认英文。手动选择优先，保存在当前浏览器、当前站点的 `localStorage`。浏览器禁用本地存储时，选择仅在当前页面有效。
+
+Chromium 剪藏扩展通过「⚙ → 语言」单独设置。首次使用时跟随浏览器界面语言，手动选择立即写入 `chrome.storage.local`，应用于弹窗、设置、工具栏标题及右键菜单。扩展管理页和快捷键描述由浏览器按自身语言显示。
+
 ## 配置
 
 [初始化脚本](scripts/init-env.mjs)根据 [.env.example](.env.example) 生成私有的 `.env`，已有文件会保留。后续启动复用此文件，请妥善保管并避免提交密钥。如果同一台主机上已有知迹实例，请在首次启动新实例前为 `.env` 中的 `COMPOSE_PROJECT_NAME` 指定独立名称。数据卷名称由此变量决定。
@@ -169,6 +177,8 @@ npm run build
 `npm test` 默认跳过数据库集成用例。如需运行，请在当前终端导出已完成迁移的测试库 `DATABASE_URL` 和测试环境 `.env` 中的 `PROVIDER_ENCRYPTION_KEY`，然后运行 `MEMODOCK_INTEGRATION_TESTS=1 npm test`。PWA 和扩展测试检查代码及清单，浏览器安装和 Android 系统分享需要另行实机验证。
 
 在独立测试实例上执行 `CHROMIUM_PATH=/path/to/chromium node scripts/memory-smoke.mjs`，验证令牌创建、撤销和桌面、手机宽度下的记忆管理。`SMOKE_BASE_URL` 默认为 `http://localhost:3000`。脚本结束时清理测试账号。
+
+在一次性测试实例上运行 `CHROMIUM_PATH=/path/to/chromium node scripts/language-smoke.mjs`，可验证中英文桌面和移动端主流程。网页地址默认为 `http://localhost:3000`，可用 `SMOKE_BASE_URL` 指定。脚本创建临时账号和只读分享，结束后删除测试账号。
 
 在一次性完整 Compose 测试实例上可运行以下检查。冒烟脚本会创建测试账号，重复提交同一条记录，验证搜索和引用，再删除该条目。若调整过网页端口，请先设置 `SMOKE_BASE_URL`。
 
