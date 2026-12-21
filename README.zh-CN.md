@@ -43,7 +43,9 @@ docker compose up -d --build --wait --wait-timeout 180
 | `AI_PROVIDER`、`AI_BASE_URL`、`AI_MODEL`、`AI_API_KEY` | 服务端默认配置。`none` 使用本地证据模式。OpenAI 兼容接口、Anthropic、Ollama 的配置见[模型说明](deploy/README.md#model-modes)。内网 Ollama 主机名或 IP 需逐一列入 `OLLAMA_ALLOWED_HOSTS`。 |
 | `PROVIDER_ENCRYPTION_KEY`、`API_TOKEN_SECRET` | 妥善保留脚本生成的服务端密钥。前者用 64 个十六进制字符表示，用于加密账号的模型密钥，后者用于校验 API Token。 |
 
-在「设置 → 外观与 AI 模型」中选择服务商，账号选择优先于服务端默认值。启用外部处理前请检查「隐私处理范围」。本地优先模式使用本地证据回答。默认的 `standard_only` 仅允许标准条目参与云端问答，`all` 目前也会纳入标记为 `local_only` 的条目。如需将问答限定在本地，请关闭云端处理。条目仍会同步到自建的知迹服务器。
+在「设置 → 外观与 AI 模型」中选择服务商，账号选择优先于服务端默认值。在「隐私处理范围」中开启本地优先后，问答、评测和向量索引都在自建的知迹服务器上处理。允许云端处理且关闭本地优先时，默认的 `standard_only` 只允许向模型服务商发送标准条目，`all` 还允许发送敏感条目。两种策略都会排除 `local_only` 条目。所有条目仍会同步到自建服务器。
+
+**运行私密评测前，请关闭云端处理并保存隐私策略。** 云端问答和评测会把问题原文和符合策略的证据一起发送给模型服务商。条目分类无法过滤写在问题里的私密信息。
 
 ## 浏览器剪藏与移动端
 
@@ -51,7 +53,8 @@ docker compose up -d --build --wait --wait-timeout 180
 
 1. 打开 `chrome://extensions` 或 `edge://extensions`，开启开发者模式，选择「加载已解压的扩展程序」，选中 [extension/](extension/) 目录。扩展采用 Manifest V3。
 2. 在「设置 → 开放 API Token」创建并复制 Token。打开扩展选项，填写 Token 和服务根地址，并授予该站点的访问权限。本机 Compose 用 `http://localhost:3000`，宿主机开发用 `http://localhost:4000`。
-3. 在文章页选中文字，用右键菜单剪藏，也可从弹窗保存整页正文或网址。到收件箱查看结果，失败时检查扩展重试队列。扩展能截取当前可见区域，条目接口目前会跳过截图附件。保存字段和快捷键见[剪藏指南](extension/README.md)。
+3. 打开 `https://example.com/`，在扩展弹窗点击「仅 URL」，到收件箱查看「Example Domain」。也可以选择「整页正文」，或选中文字后右键选择「保存选区到 MemoDock」。三种方式都支持没有发布日期的网页。
+4. 如果旧版因缺少日期而保存失败，升级 API 后在弹窗点击「重试失败项」即可重新提交队列中的记录。条目接口目前会跳过截图附件。保存字段和快捷键见[剪藏指南](extension/README.md)。
 
 ### Android 与 PWA
 
@@ -87,7 +90,7 @@ npm run test:extension
 npm run build
 ```
 
-`npm test` 默认跳过数据库集成用例。请在当前终端导出已完成迁移的测试库 `DATABASE_URL`，然后运行 `MEMODOCK_INTEGRATION_TESTS=1 npm test`。PWA 和扩展测试检查代码及清单，浏览器安装和 Android 系统分享需要另行实机验证。
+`npm test` 默认跳过数据库集成用例。如需运行，请在当前终端导出已完成迁移的测试库 `DATABASE_URL` 和测试环境 `.env` 中的 `PROVIDER_ENCRYPTION_KEY`，然后运行 `MEMODOCK_INTEGRATION_TESTS=1 npm test`。PWA 和扩展测试检查代码及清单，浏览器安装和 Android 系统分享需要另行实机验证。
 
 在一次性完整 Compose 测试实例上可运行以下检查。冒烟脚本会创建测试账号，重复提交同一条记录，验证搜索和引用，再删除该条目。若调整过网页端口，请先设置 `SMOKE_BASE_URL`。
 

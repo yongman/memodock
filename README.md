@@ -43,7 +43,9 @@ The [setup script](scripts/init-env.mjs) creates a private `.env` from [.env.exa
 | `AI_PROVIDER`, `AI_BASE_URL`, `AI_MODEL`, `AI_API_KEY` | Server defaults. Start with `none` for local evidence. See [model configuration](deploy/README.md#model-modes) for OpenAI-compatible endpoints, Anthropic and Ollama. Private Ollama hosts require an exact entry in `OLLAMA_ALLOWED_HOSTS`. |
 | `PROVIDER_ENCRYPTION_KEY`, `API_TOKEN_SECRET` | Keep these generated server secrets stable. The first is a 64-character hex key for encrypting account provider keys. The second is used to verify API tokens. |
 
-Under **设置** (Settings), select a provider in **外观与 AI 模型** and review **隐私处理范围** before enabling external processing. A saved provider choice overrides the server default. Local-first mode keeps Q&A on local evidence. The default `standard_only` scope limits cloud Q&A to standard items. The `all` scope currently includes even `local_only` items. To keep Q&A local, disable cloud processing. Items still sync to your MemoDock server.
+Under **设置** (Settings), select a provider in **外观与 AI 模型**. Your choice overrides the server default. In **隐私处理范围**, local-first mode keeps Q&A, evaluations and vector indexing on your MemoDock server. With cloud processing enabled and local-first off, `standard_only` (the default) allows only standard items to reach the provider. `all` also allows sensitive items. Both scopes exclude `local_only` items from cloud processing. All items still sync to your server.
+
+**For private evaluations, disable cloud processing and save the policy before starting a run.** Cloud Q&A and evaluations send the question itself along with eligible evidence. The item filter cannot redact private details you type into a question.
 
 ## Capture from other devices
 
@@ -51,7 +53,8 @@ Under **设置** (Settings), select a provider in **外观与 AI 模型** and re
 
 1. Enable developer mode at `chrome://extensions` or `edge://extensions` and load [extension/](extension/) as an unpacked Manifest V3 extension.
 2. Create a token in **设置 → 开放 API Token** and copy it when it appears. In the extension options, enter the token and the server root. Use `http://localhost:3000` for local Compose or `http://localhost:4000` for the host API. Grant access to that origin.
-3. Select text on an article and clip it from the context menu, or save the page or URL from the popup. Check your inbox and the extension retry queue. The extension can capture a visible-tab screenshot, but the item endpoint currently skips screenshot attachments. See the [clipper guide](extension/README.md) for saved fields and shortcuts.
+3. Open `https://example.com/`, choose **仅 URL** in the popup and look for **Example Domain** in your inbox. You can also save the full page (**整页正文**) or select text and choose **保存选区到 MemoDock** from the context menu. All three work without a publication date.
+4. If a capture previously failed because the date was missing, upgrade the API and click **重试失败项** in the popup to replay the queued entry. The item endpoint currently skips screenshot attachments. See the [clipper guide](extension/README.md) for saved fields and shortcuts.
 
 ### Android and PWA
 
@@ -87,7 +90,7 @@ npm run test:extension
 npm run build
 ```
 
-`npm test` skips database integration cases by default. With a migrated test database and `DATABASE_URL` exported in the current shell, run `MEMODOCK_INTEGRATION_TESTS=1 npm test`. PWA and clipper tests check code and manifests. Device installation and Android system sharing require separate browser checks.
+`npm test` skips database integration cases by default. To include them, export `DATABASE_URL` for a migrated test database and `PROVIDER_ENCRYPTION_KEY` from your test `.env`, then run `MEMODOCK_INTEGRATION_TESTS=1 npm test`. PWA and clipper tests check code and manifests. Device installation and Android system sharing require separate browser checks.
 
 For a disposable full Compose instance, run the following checks. The smoke script creates a test account, retries the same capture, verifies search and citations, then deletes the item. Set `SMOKE_BASE_URL` if you changed the web port.
 
