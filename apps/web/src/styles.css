@@ -2728,6 +2728,38 @@ label.icon-tool-btn:focus-within {
 }
 
 /* Search Page */
+.memory-results {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  margin-top: 20px;
+}
+
+.memory-entry + .memory-entry {
+  border-top: 1px solid var(--border);
+  margin-top: 16px;
+  padding-top: 20px;
+}
+
+.memory-entry p {
+  margin: 0 0 10px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.65;
+}
+
+.memory-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.memory-actions > :first-child {
+  margin-right: auto;
+}
+
 .search-hero-bar {
   display: flex;
   align-items: center;

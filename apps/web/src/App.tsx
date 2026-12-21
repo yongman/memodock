@@ -15,6 +15,7 @@ import { BrandLogo, Icon, IconName } from './components/Icons.js';
 import { ItemDetail } from './components/ItemDetail.js';
 import { ReaderPage, SiteTemplatesPage } from './features.js';
 import { AiPage } from './pages/AiPage.js';
+import { MemoriesPage } from './pages/MemoriesPage.js';
 import { LibraryPage } from './pages/LibraryPage.js';
 import { OrganizationPage } from './pages/OrganizationPage.js';
 import { SearchPage } from './pages/SearchPage.js';
@@ -38,6 +39,7 @@ const ORGANIZE_NAV: Array<[View, string, IconName]> = [
 
 const EXPLORE_NAV: Array<[View, string, IconName]> = [
   ['ai', 'AI 问答', 'ai'],
+  ['memories', 'Agent 记忆', 'message'],
   ['search', '混合搜索', 'search'],
   ['discover', '知识发现', 'discover'],
   ['review', '复习队列', 'review']
@@ -443,6 +445,7 @@ export function App({
     if (active === 'review') return <ReviewPage onOpen={openDetail} onStatus={showStatus} />;
     if (active === 'evaluations') return <EvaluationsPage onStatus={showStatus} />;
     if (active === 'ai') return <AiPage onOpen={openDetail} onStatus={showStatus} />;
+    if (active === 'memories') return <MemoriesPage onStatus={showStatus} />;
     if (active === 'settings') {
       return (
         <SettingsPage

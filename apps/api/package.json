@@ -15,6 +15,7 @@
     "@fastify/cookie": "^11.0.2",
     "@fastify/cors": "^10.0.2",
     "@fastify/multipart": "^10.1.10",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "bcryptjs": "^2.4.3",
     "fastify": "^5.2.1",
     "fflate": "^0.8.4",

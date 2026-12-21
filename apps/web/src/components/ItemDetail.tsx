@@ -160,7 +160,12 @@ export function ItemDetail({
     try {
       await request(`/api/v1/items/${targetItemId}`, {
         method: 'PATCH',
-        body: JSON.stringify({ title, body, contentFormat: format, privacyClass })
+        body: JSON.stringify({
+          title: title === item.title ? undefined : title,
+          body: body === item.body ? undefined : body,
+          contentFormat: format === item.contentFormat ? undefined : format,
+          privacyClass: privacyClass === item.privacyClass ? undefined : privacyClass
+        })
       });
       await request(`/api/v1/items/${targetItemId}/tags`, {
         method: 'PUT',
