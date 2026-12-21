@@ -105,6 +105,7 @@ npm run build
 docker compose run --rm --no-deps \
   -v "$PWD/apps/api/test:/app/apps/api/test:ro" \
   -v "$PWD/apps/api/src:/app/apps/api/src:ro" \
+  -v "$PWD/extension/src:/app/extension/src:ro" \
   -e MEMODOCK_INTEGRATION_TESTS=1 api npm test
 ```
 
