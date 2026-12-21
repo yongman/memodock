@@ -57,7 +57,7 @@ async function editExpandedNote(page, csrfToken) {
 
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
 try {
-  const page = await browser.newPage({ baseURL });
+  const page = await browser.newPage({ baseURL, locale: 'zh-CN' });
   page.setDefaultTimeout(10000);
   const email = `memory-${randomUUID()}@example.invalid`;
   const password = randomUUID();

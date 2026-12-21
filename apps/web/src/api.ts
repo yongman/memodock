@@ -1,3 +1,4 @@
+import { t, locale, requestError } from './i18n.js';
 import { createClientId } from './client-id.js';
 import type { Item, ThemeMode } from './types.js';
 
@@ -20,10 +21,18 @@ export async function request(path: string, options: RequestInit = {}) {
   if (options.method && !['GET', 'HEAD', 'OPTIONS'].includes(options.method.toUpperCase()) && csrfToken) {
     headers.set('x-csrf-token', csrfToken);
   }
-  const response = await fetch(`${apiBase}${path}`, { ...options, credentials: 'include', headers });
-  const data = response.status === 204 ? null : await response.json();
+  let response: Response;
+  try {
+    response = await fetch(`${apiBase}${path}`, { ...options, credentials: 'include', headers });
+  } catch (error) {
+    if (options.signal?.aborted) throw error;
+    throw requestError(0);
+  }
+  const data = response.status === 204 ? null : await response.json().catch(() => {
+    throw requestError(response.status);
+  });
   if (data?.csrfToken) csrfToken = data.csrfToken;
-  if (!response.ok) throw new Error(data?.error?.message ?? '请求失败');
+  if (!response.ok) throw requestError(response.status, data?.error?.code);
   return data;
 }
 
@@ -143,34 +152,40 @@ export function saveLibraryLayout(layout: 'grid' | 'list') {
   }
 }
 
+const relativeDates = {
+  en: new Intl.RelativeTimeFormat('en'),
+  'zh-CN': new Intl.RelativeTimeFormat('zh-CN')
+};
+
 export function formatRelativeDate(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return '';
+  const relative = relativeDates[locale];
   const diffMs = Date.now() - date.getTime();
   const diffMin = Math.floor(diffMs / 60_000);
-  if (diffMin < 1) return '刚刚';
-  if (diffMin < 60) return `${diffMin} 分钟前`;
+  if (diffMin < 1) return t('Just now');
+  if (diffMin < 60) return relative.format(-diffMin, 'minute');
   const diffHour = Math.floor(diffMin / 60);
-  if (diffHour < 24) return `${diffHour} 小时前`;
+  if (diffHour < 24) return relative.format(-diffHour, 'hour');
   const diffDay = Math.floor(diffHour / 24);
-  if (diffDay < 7) return `${diffDay} 天前`;
-  return date.toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' });
+  if (diffDay < 7) return relative.format(-diffDay, 'day');
+  return date.toLocaleDateString(locale, { month: 'short', day: 'numeric' });
 }
 
 export function typeLabel(type: string): string {
   switch (type) {
-    case 'link': return '链接';
-    case 'clip': return '剪藏';
-    case 'image': return '图片';
-    case 'file': return '文件';
-    default: return '笔记';
+    case 'link': return t('Link');
+    case 'clip': return t('Clip');
+    case 'image': return t('Image');
+    case 'file': return t('File');
+    default: return t('Note');
   }
 }
 
 export function privacyLabel(privacyClass?: string): string {
   switch (privacyClass) {
-    case 'local_only': return '仅本机';
-    case 'sensitive': return '敏感';
-    default: return '按策略';
+    case 'local_only': return t('Local only');
+    case 'sensitive': return t('Sensitive');
+    default: return t('Use policy');
   }
 }

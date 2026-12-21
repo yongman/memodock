@@ -1,3 +1,4 @@
+import { t } from '../i18n.js';
 import { ReactNode, useState } from 'react';
 import { Icon } from './Icons.js';
 
@@ -58,10 +59,10 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
   return (
     <div className="md-code-block">
       <div className="md-code-header">
-        <span>{language || 'code'}</span>
+        <span>{language || t('Code')}</span>
         <button type="button" className="ghost-xs" onClick={copy}>
           <Icon name={copied ? 'check' : 'copy'} size={13} />
-          <span>{copied ? '已复制' : '复制'}</span>
+          <span>{copied ? t('Copied') : t('Copy')}</span>
         </button>
       </div>
       <pre><code>{code}</code></pre>
@@ -107,7 +108,7 @@ export function MarkdownView({
   if (!body.trim()) {
     return (
       <div className="detail-empty-body">
-        这条笔记还没有正文。点击上方「编辑」添加内容。
+        {t('This note is empty. Select Edit to add text.')}
       </div>
     );
   }

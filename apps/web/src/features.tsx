@@ -1,3 +1,4 @@
+import { t, formatNumber, locale } from './i18n.js';
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from './components/Icons.js';
 import type { Requester } from './types.js';
@@ -62,7 +63,7 @@ export function VoiceCapture({
   const start = async () => {
     const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SpeechRecognition || !navigator.mediaDevices || !window.MediaRecorder) {
-      onStatus('当前浏览器不支持语音转写，请使用最新版 Chrome 或 Edge');
+      onStatus(t('Voice transcription is unavailable. Try a recent version of Chrome or Edge.'));
       return;
     }
     try {
@@ -82,25 +83,26 @@ export function VoiceCapture({
         stream.getTracks().forEach((track) => track.stop());
         setRecording(false);
         if (!text) {
-          onStatus('没有识别到文字，原始音频未上传');
+          onStatus(t('No speech recognized. The audio stayed on this device.'));
           return;
         }
         const form = new FormData();
         form.append('transcript', text);
         form.append('provider', 'browser-speech');
         form.append('keepAudio', 'true');
+        form.append('title', t('Voice note · {date}', { date: new Date().toLocaleString(locale) }));
         form.append('audio', new File([audio], `voice-${Date.now()}.webm`, { type: audio.type }));
         try {
           await request('/api/v1/voice/capture', { method: 'POST', body: form });
           setTranscript('');
-          onStatus('语音已保存为可编辑草稿，原始音频已保留');
+          onStatus(t('Voice draft saved with the original audio'));
           onSaved();
         } catch (error) {
-          onStatus(error instanceof Error ? error.message : '语音草稿保存失败');
+          onStatus(error instanceof Error ? error.message : t('Could not save voice draft'));
         }
       };
       const recognition = new SpeechRecognition();
-      recognition.lang = 'zh-CN';
+      recognition.lang = locale;
       recognition.continuous = true;
       recognition.interimResults = true;
       recognition.onresult = (event: any) => {
@@ -111,14 +113,14 @@ export function VoiceCapture({
         transcriptRef.current = next;
         setTranscript(next);
       };
-      recognition.onerror = () => onStatus('语音识别出现问题，请停止后重试');
+      recognition.onerror = () => onStatus(t('Speech recognition failed. Stop recording and try again.'));
       recognitionRef.current = recognition;
       recorder.start();
       recognition.start();
       setRecording(true);
-      onStatus('正在录音与转写，完成后点击停止');
+      onStatus(t('Recording and transcribing. Select Stop when finished.'));
     } catch (error) {
-      onStatus(error instanceof Error ? error.message : '无法访问麦克风');
+      onStatus(error instanceof Error ? error.message : t('Cannot access the microphone'));
     }
   };
 
@@ -134,10 +136,10 @@ export function VoiceCapture({
         className={recording ? 'icon-tool-btn is-recording' : 'icon-tool-btn'}
         onClick={recording ? stop : start}
         disabled={!supported}
-        title={supported ? (recording ? '点击停止并保存语音草稿' : '浏览器语音实时转写') : '当前浏览器不支持语音识别'}
+        title={supported ? (recording ? t('Stop and save voice draft') : t('Transcribe speech in the browser')) : t('This browser does not support speech recognition')}
       >
         <Icon name={recording ? 'stop' : 'mic'} size={15} />
-        <span>{recording ? '停止录音' : '语音'}</span>
+        <span>{recording ? t('Stop recording') : t('Voice')}</span>
       </button>
       {transcript && <span className="voice-preview">{transcript.slice(-60)}</span>}
     </div>
@@ -163,7 +165,7 @@ export function ReaderPage({
       const data = await request(`/api/v1/reading-queue?status=${status}`);
       setItems(data.items ?? []);
     } catch (error) {
-      onStatus(error instanceof Error ? error.message : '阅读队列读取失败');
+      onStatus(error instanceof Error ? error.message : t('Could not load the reading queue'));
     } finally {
       setLoading(false);
     }
@@ -179,28 +181,28 @@ export function ReaderPage({
       });
       await load();
     } catch (error) {
-      onStatus(error instanceof Error ? error.message : '阅读状态更新失败');
+      onStatus(error instanceof Error ? error.message : t('Could not update reading status'));
     }
   };
 
   const statusLabels: Record<string, string> = {
-    all: '全部',
-    unread: '未读',
-    reading: '阅读中',
-    snoozed: '稍后提醒',
-    read: '已读完'
+    all: t('All'),
+    unread: t('Unread'),
+    reading: t('Reading'),
+    snoozed: t('Remind me later'),
+    read: t('Finished')
   };
 
   return (
     <div className="page-body">
       <div className="page-heading">
         <div>
-          <h1>阅读队列</h1>
-          <p className="page-subtitle">把链接和网页剪藏整理成沉浸式稍后阅读清单，进度与高亮自动同步。</p>
+          <h1>{t('Reading queue')}</h1>
+          <p className="page-subtitle">{t('Keep links and clips for later. Reading progress and highlights sync automatically.')}</p>
         </div>
         <button type="button" className="secondary-button btn-sm" onClick={load} disabled={loading}>
           <Icon name="refresh" size={14} className={loading ? 'spin' : ''} />
-          <span>刷新</span>
+          <span>{t('Refresh')}</span>
         </button>
       </div>
 
@@ -222,8 +224,8 @@ export function ReaderPage({
       {items.length === 0 ? (
         <div className="empty-state compact">
           <div className="empty-icon-ring"><Icon name="reader" size={22} /></div>
-          <strong>阅读队列为空</strong>
-          <p>捕获链接或剪藏，或在笔记详情中标记「阅读中」即可加入此处。</p>
+          <strong>{t('Your reading queue is empty')}</strong>
+          <p>{t('Capture a link or clip, or mark a note as Reading to add it here.')}</p>
         </div>
       ) : (
         <div className="reader-list">
@@ -235,7 +237,7 @@ export function ReaderPage({
                 key={item.id}
                 tabIndex={0}
                 role="button"
-                aria-label={`打开${item.title || '未命名内容'}`}
+                aria-label={t('Open {title}', { title: item.title || t('Untitled item') })}
                 onClick={(event) => onOpen(item.id, event.currentTarget)}
                 onKeyDown={(event) => {
                   if (event.target instanceof HTMLElement && event.target.closest('button, a, input, textarea, select')) return;
@@ -247,20 +249,20 @@ export function ReaderPage({
               >
                 <div className="reader-card-heading">
                   <div>
-                    <span className="source-pill">{item.sourceDomain || item.sourceUrl || 'MemoDock 内容'}</span>
-                    <h3>{item.title || '未命名内容'}</h3>
+                    <span className="source-pill">{item.sourceDomain || item.sourceUrl || t('MemoDock item')}</span>
+                    <h3>{item.title || t('Untitled item')}</h3>
                   </div>
                   <span className={`reader-status status-${item.readerStatus ?? 'unread'}`}>
                     {statusLabels[item.readerStatus ?? 'unread']}
                   </span>
                 </div>
-                <p className="reader-snippet">{item.snippet || item.body || '暂无正文'}</p>
+                <p className="reader-snippet">{item.body ? item.snippet || item.body : t('No body text')}</p>
                 <div className="reader-progress-track">
                   <div className="reader-progress-fill" style={{ width: `${pct}%` }} />
                 </div>
                 <div className="reader-card-footer">
                   <span>
-                    进度 {pct}% · {item.linkStatus === 'changed' ? '快照有更新' : item.linkStatus === 'missing' ? '原链接失效' : '来源正常'}
+                    {t('Progress')} {pct}% · {item.linkStatus === 'changed' ? t('Snapshot updated') : item.linkStatus === 'missing' ? t('Source unavailable') : t('Source available')}
                   </span>
                   <div className="reader-card-actions">
                     <button
@@ -271,7 +273,7 @@ export function ReaderPage({
                         void update(item, item.readerStatus === 'read' ? 'unread' : 'read');
                       }}
                     >
-                      {item.readerStatus === 'read' ? '标为未读' : '标为已读'}
+                      {item.readerStatus === 'read' ? t('Mark unread') : t('Mark read')}
                     </button>
                     <button
                       type="button"
@@ -281,7 +283,7 @@ export function ReaderPage({
                         void update(item, 'reading');
                       }}
                     >
-                      继续阅读
+                      {t('Continue reading')}
                     </button>
                   </div>
                 </div>
@@ -331,7 +333,7 @@ export function ReaderTools({
         body: JSON.stringify({ status: 'reading', settings: next })
       });
     } catch (error) {
-      onStatus(error instanceof Error ? error.message : '阅读设置保存失败');
+      onStatus(error instanceof Error ? error.message : t('Could not save reading preferences'));
     }
   };
 
@@ -344,31 +346,31 @@ export function ReaderTools({
         body: JSON.stringify({ quote, locator: { source: 'reader' } })
       });
       setQuote('');
-      onStatus('高亮已保存');
+      onStatus(t('Highlight saved'));
     } catch (error) {
-      onStatus(error instanceof Error ? error.message : '高亮保存失败');
+      onStatus(error instanceof Error ? error.message : t('Could not save highlight'));
     }
   };
 
   return (
     <section className={settings.dark ? 'reader-tools reader-dark' : 'reader-tools'}>
       <div className="reader-toolbar">
-        <button type="button" className="ghost-xs" onClick={() => void saveSettings({ ...settings, fontSize: Math.max(12, settings.fontSize - 1) })}>A−</button>
+        <button type="button" className="ghost-xs" aria-label={t('Decrease font size')} onClick={() => void saveSettings({ ...settings, fontSize: Math.max(12, settings.fontSize - 1) })}>A−</button>
         <span>{settings.fontSize}px</span>
-        <button type="button" className="ghost-xs" onClick={() => void saveSettings({ ...settings, fontSize: Math.min(32, settings.fontSize + 1) })}>A＋</button>
-        <button type="button" className="ghost-xs" onClick={() => void saveSettings({ ...settings, dark: !settings.dark })}>{settings.dark ? '浅色' : '深色'}</button>
+        <button type="button" className="ghost-xs" aria-label={t('Increase font size')} onClick={() => void saveSettings({ ...settings, fontSize: Math.min(32, settings.fontSize + 1) })}>A＋</button>
+        <button type="button" className="ghost-xs" onClick={() => void saveSettings({ ...settings, dark: !settings.dark })}>{settings.dark ? t('Light') : t('Dark')}</button>
       </div>
       {headings.length > 0 && (
         <nav className="reader-toc-box">
-          <span className="section-label">目录</span>
+          <span className="section-label">{t('Outline')}</span>
           <div className="reader-toc-links">
             {headings.map((heading) => <a key={heading.id} href={`#${heading.id}`}>{heading.text}</a>)}
           </div>
         </nav>
       )}
       <form className="highlight-composer" onSubmit={addHighlight}>
-        <input value={quote} onChange={(event) => setQuote(event.target.value)} placeholder="输入要高亮或批注的原文片段" />
-        <button className="primary-button btn-sm" type="submit">保存高亮</button>
+        <input value={quote} onChange={(event) => setQuote(event.target.value)} placeholder={t('Enter the passage to highlight or annotate')} />
+        <button className="primary-button btn-sm" type="submit">{t('Save highlight')}</button>
       </form>
       {highlights.length > 0 && (
         <div className="highlight-cards">
@@ -389,14 +391,15 @@ export function SiteTemplatesPage({ request, onStatus }: { request: Requester; o
   const [selectionRule, setSelectionRule] = useState('selection');
   const [metadataKey, setMetadataKey] = useState('canonical');
   const [metadataRule, setMetadataRule] = useState('meta[property=og:url]');
-  const [previewHtml, setPreviewHtml] = useState('<title>示例标题</title><meta name="author" content="MemoDock"><h1>正文标题</h1>');
+  const [editedHtml, setPreviewHtml] = useState<string>();
+  const previewHtml = editedHtml ?? t('<title>Sample title</title><meta name="author" content="MemoDock"><h1>Article heading</h1>');
   const [selection, setSelection] = useState('');
   const [preview, setPreview] = useState<any>(null);
 
   const load = () =>
     request('/api/v1/site-templates')
       .then((data) => setTemplates(data.templates ?? []))
-      .catch((error) => onStatus(error instanceof Error ? error.message : '站点模板读取失败'));
+      .catch((error) => onStatus(error instanceof Error ? error.message : t('Could not load site templates')));
 
   useEffect(() => { void load(); }, []);
 
@@ -418,9 +421,9 @@ export function SiteTemplatesPage({ request, onStatus }: { request: Requester; o
       setName('');
       setDomainPattern('');
       await load();
-      onStatus('站点模板已保存');
+      onStatus(t('Site template saved'));
     } catch (error) {
-      onStatus(error instanceof Error ? error.message : '站点模板保存失败');
+      onStatus(error instanceof Error ? error.message : t('Could not save site template'));
     }
   };
 
@@ -432,7 +435,7 @@ export function SiteTemplatesPage({ request, onStatus }: { request: Requester; o
       });
       setPreview(data.extracted);
     } catch (error) {
-      onStatus(error instanceof Error ? error.message : '模板预览失败');
+      onStatus(error instanceof Error ? error.message : t('Could not preview template'));
     }
   };
 
@@ -448,53 +451,53 @@ export function SiteTemplatesPage({ request, onStatus }: { request: Requester; o
     <div className="page-body">
       <div className="page-heading">
         <div>
-          <h1>站点模板</h1>
-          <p className="page-subtitle">为常用域名定制标题、作者、发布时间与选区的抽取规则，抽取失败时仍会安全兜底。</p>
+          <h1>{t('Site templates')}</h1>
+          <p className="page-subtitle">{t('Customize how titles, authors, dates, and selections are extracted for each domain. Default rules apply if extraction fails.')}</p>
         </div>
       </div>
 
       <div className="template-grid">
         <section className="surface-card">
-          <div className="section-label">新建与实时预览</div>
+          <div className="section-label">{t('New template and preview')}</div>
           <form onSubmit={save}>
             <div className="edit-two-col">
-              <label>模板名称<input required value={name} onChange={(event) => setName(event.target.value)} placeholder="新闻或技术博客模板" /></label>
-              <label>域名匹配<input required value={domainPattern} onChange={(event) => setDomainPattern(event.target.value)} placeholder="example.com 或 *.example.com" /></label>
+              <label>{t('Template name')}<input required value={name} onChange={(event) => setName(event.target.value)} placeholder={t('News or tech blog')} /></label>
+              <label>{t('Domain pattern')}<input required value={domainPattern} onChange={(event) => setDomainPattern(event.target.value)} placeholder={t('example.com or *.example.com')} /></label>
             </div>
             <div className="edit-two-col">
-              <label>标题规则<input value={titleRule} onChange={(event) => setTitleRule(event.target.value)} /></label>
-              <label>作者规则<input value={authorRule} onChange={(event) => setAuthorRule(event.target.value)} /></label>
+              <label>{t('Title rule')}<input value={titleRule} onChange={(event) => setTitleRule(event.target.value)} /></label>
+              <label>{t('Author rule')}<input value={authorRule} onChange={(event) => setAuthorRule(event.target.value)} /></label>
             </div>
             <div className="edit-two-col">
-              <label>发布时间规则<input value={publishedRule} onChange={(event) => setPublishedRule(event.target.value)} /></label>
-              <label>选区规则<input value={selectionRule} onChange={(event) => setSelectionRule(event.target.value)} /></label>
+              <label>{t('Publication date rule')}<input value={publishedRule} onChange={(event) => setPublishedRule(event.target.value)} /></label>
+              <label>{t('Selection rule')}<input value={selectionRule} onChange={(event) => setSelectionRule(event.target.value)} /></label>
             </div>
             <div className="edit-two-col">
-              <label>元数据变量名<input value={metadataKey} onChange={(event) => setMetadataKey(event.target.value)} placeholder="canonical" /></label>
-              <label>元数据规则<input value={metadataRule} onChange={(event) => setMetadataRule(event.target.value)} placeholder="meta[property=og:url]" /></label>
+              <label>{t('Metadata variable')}<input value={metadataKey} onChange={(event) => setMetadataKey(event.target.value)} placeholder="canonical" /></label>
+              <label>{t('Metadata rule')}<input value={metadataRule} onChange={(event) => setMetadataRule(event.target.value)} placeholder="meta[property=og:url]" /></label>
             </div>
             <div className="row-actions">
-              <button className="primary-button" type="submit">保存并启用</button>
+              <button className="primary-button" type="submit">{t('Save and enable')}</button>
             </div>
           </form>
 
           <div className="template-preview-input">
-            <label>预览 HTML<textarea value={previewHtml} onChange={(event) => setPreviewHtml(event.target.value)} /></label>
-            <label>当前选区<input value={selection} onChange={(event) => setSelection(event.target.value)} placeholder="可选的页面选区文本" /></label>
+            <label>{t('Preview HTML')}<textarea value={previewHtml} onChange={(event) => setPreviewHtml(event.target.value)} /></label>
+            <label>{t('Current selection')}<input value={selection} onChange={(event) => setSelection(event.target.value)} placeholder={t('Selected text (optional)')} /></label>
             <div className="row-actions">
-              <button type="button" className="secondary-button btn-sm" onClick={runPreview}>运行抽取预览</button>
+              <button type="button" className="secondary-button btn-sm" onClick={runPreview}>{t('Preview extraction')}</button>
             </div>
             {preview && <pre className="preview-result">{JSON.stringify(preview, null, 2)}</pre>}
           </div>
         </section>
 
         <section className="surface-card">
-          <div className="section-label">已保存模板 · {templates.length}</div>
+          <div className="section-label">{t('Saved templates ·')} {formatNumber(templates.length)}</div>
           {templates.length === 0 ? (
             <div className="empty-state compact">
               <div className="empty-icon-ring"><Icon name="template" size={22} /></div>
-              <strong>还没有模板</strong>
-              <p>使用左侧表单为常用网站配置精准抽取规则。</p>
+              <strong>{t('No templates yet')}</strong>
+              <p>{t('Use the form to set extraction rules for your favorite sites.')}</p>
             </div>
           ) : (
             <div className="template-list">
@@ -506,19 +509,19 @@ export function SiteTemplatesPage({ request, onStatus }: { request: Requester; o
                   </div>
                   <div className="template-row-actions">
                     <button type="button" className="link-button" onClick={() => void toggle(template)}>
-                      {template.enabled ? '停用' : '启用'}
+                      {template.enabled ? t('Disable') : t('Enable')}
                     </button>
                     <button
                       type="button"
                       className="link-button"
                       onClick={() =>
                         void request(`/api/v1/site-templates/${template.id}/reset`, { method: 'POST' }).then(() => {
-                          onStatus('已恢复该域名默认抽取规则');
+                          onStatus(t('Default extraction rules restored for this domain'));
                           return load();
                         })
                       }
                     >
-                      恢复默认
+                      {t('Restore defaults')}
                     </button>
                   </div>
                 </div>

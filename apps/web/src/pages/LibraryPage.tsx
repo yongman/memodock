@@ -1,18 +1,10 @@
+import { t, itemCount, useLocale } from '../i18n.js';
 import { useMemo, useState } from 'react';
 import { loadLibraryLayout, saveLibraryLayout } from '../api.js';
 import { Composer } from '../components/Composer.js';
 import { Icon } from '../components/Icons.js';
 import { ItemCard } from '../components/ItemCard.js';
 import type { Item, View } from '../types.js';
-
-const TYPE_FILTERS: Array<{ value: string; label: string }> = [
-  { value: 'all', label: '全部' },
-  { value: 'note', label: '笔记' },
-  { value: 'link', label: '链接' },
-  { value: 'clip', label: '剪藏' },
-  { value: 'image', label: '图片' },
-  { value: 'file', label: '文件' }
-];
 
 export function LibraryPage({
   view,
@@ -43,7 +35,16 @@ export function LibraryPage({
   loading?: boolean;
   composerFocusSignal?: number;
 }) {
-  const [typeFilter, setTypeFilter] = useState('all');
+  const TYPE_FILTERS: Array<{ value: string; label: string }> = [
+    { value: 'all', label: t('All') },
+    { value: 'note', label: t('Note') },
+    { value: 'link', label: t('Link') },
+    { value: 'clip', label: t('Clip') },
+    { value: 'image', label: t('Image') },
+    { value: 'file', label: t('File') }
+  ];
+
+const [typeFilter, setTypeFilter] = useState('all');
   const [sortBy, setSortBy] = useState<'updated' | 'created' | 'title'>('updated');
   const [localFilter, setLocalFilter] = useState('');
   const [layout, setLayout] = useState<'grid' | 'list'>(loadLibraryLayout);
@@ -53,6 +54,7 @@ export function LibraryPage({
     saveLibraryLayout(next);
   };
 
+  const locale = useLocale();
   const filteredItems = useMemo(() => {
     const keyword = localFilter.trim().toLowerCase();
     return items
@@ -67,11 +69,11 @@ export function LibraryPage({
         );
       })
       .sort((a, b) => {
-        if (sortBy === 'title') return (a.title || '').localeCompare(b.title || '', 'zh-CN');
+        if (sortBy === 'title') return (a.title || '').localeCompare(b.title || '', locale);
         if (sortBy === 'created') return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
         return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
       });
-  }, [items, typeFilter, localFilter, sortBy]);
+  }, [items, typeFilter, localFilter, sortBy, locale]);
 
   return (
     <div className="page-body">
@@ -83,7 +85,7 @@ export function LibraryPage({
         <div className="page-heading-actions">
           <button type="button" className="secondary-button btn-sm" onClick={onRefresh} disabled={loading}>
             <Icon name="refresh" size={14} className={loading ? 'spin' : ''} />
-            <span>刷新</span>
+            <span>{t('Refresh')}</span>
           </button>
         </div>
       </div>
@@ -94,7 +96,7 @@ export function LibraryPage({
 
       <section className="library-section">
         <div className="library-toolbar">
-          <div className="filter-pills" role="group" aria-label="按类型筛选">
+          <div className="filter-pills" role="group" aria-label={t('Filter by type')}>
             {TYPE_FILTERS.map((entry) => (
               <button
                 key={entry.value}
@@ -114,11 +116,11 @@ export function LibraryPage({
               <input
                 value={localFilter}
                 onChange={(event) => setLocalFilter(event.target.value)}
-                placeholder="筛选当前列表…"
-                aria-label="筛选当前列表"
+                placeholder={t('Filter…')}
+                aria-label={t('Filter this list')}
               />
               {localFilter && (
-                <button type="button" className="clear-mini" onClick={() => setLocalFilter('')} aria-label="清除筛选">
+                <button type="button" className="clear-mini" onClick={() => setLocalFilter('')} aria-label={t('Clear filter')}>
                   <Icon name="close" size={12} />
                 </button>
               )}
@@ -128,21 +130,21 @@ export function LibraryPage({
               className="compact-select"
               value={sortBy}
               onChange={(event) => setSortBy(event.target.value as 'updated' | 'created' | 'title')}
-              aria-label="排序方式"
+              aria-label={t('Sort by')}
             >
-              <option value="updated">最近更新</option>
-              <option value="created">最近创建</option>
-              <option value="title">按标题</option>
+              <option value="updated">{t('Recently updated')}</option>
+              <option value="created">{t('Recently created')}</option>
+              <option value="title">{t('By title')}</option>
             </select>
 
-            <div className="layout-toggle" role="group" aria-label="视图切换">
+            <div className="layout-toggle" role="group" aria-label={t('Layout')}>
               <button
                 type="button"
                 className={layout === 'grid' ? 'layout-btn active' : 'layout-btn'}
                 onClick={() => switchLayout('grid')}
                 aria-pressed={layout === 'grid'}
-                aria-label="卡片视图"
-                title="卡片视图"
+                aria-label={t('Grid view')}
+                title={t('Grid view')}
               >
                 <Icon name="grid" size={15} />
               </button>
@@ -151,8 +153,8 @@ export function LibraryPage({
                 className={layout === 'list' ? 'layout-btn active' : 'layout-btn'}
                 onClick={() => switchLayout('list')}
                 aria-pressed={layout === 'list'}
-                aria-label="列表视图"
-                title="列表视图"
+                aria-label={t('List view')}
+                title={t('List view')}
               >
                 <Icon name="list" size={15} />
               </button>
@@ -162,14 +164,14 @@ export function LibraryPage({
 
         <div className="library-count-bar">
           <span>
-            共 <strong>{filteredItems.length}</strong> 条内容
-            {filteredItems.length !== items.length && `（已从 ${items.length} 条中筛选）`}
+            <strong>{itemCount(filteredItems.length)}</strong>
+            {filteredItems.length !== items.length && t(' (filtered from {total})', { total: items.length })}
           </span>
-          <span className="shortcut-hint">按 <kbd className="kbd-chip">J</kbd> / <kbd className="kbd-chip">K</kbd> 浏览</span>
+          <span className="shortcut-hint">{t('Use')} <kbd className="kbd-chip">J</kbd> / <kbd className="kbd-chip">K</kbd> {t('to browse')}</span>
         </div>
 
         {loading && items.length === 0 ? (
-          <div className="item-grid" aria-label="正在加载内容">
+          <div className="item-grid" aria-label={t('Loading items')}>
             {[1, 2, 3, 4].map((entry) => (
               <div className="item-skeleton" key={entry}>
                 <div className="skeleton-line w-35" />
@@ -184,13 +186,13 @@ export function LibraryPage({
             <div className="empty-icon-ring">
               <Icon name={view === 'favorites' ? 'star' : view === 'archived' ? 'archive' : 'inbox'} size={24} />
             </div>
-            <strong>{items.length > 0 ? '没有符合筛选条件的内容' : '这里还没有内容'}</strong>
+            <strong>{items.length > 0 ? t('No items match your filters') : t('Nothing here yet')}</strong>
             <p>
               {items.length > 0
-                ? '试试切换内容类型或清空搜索关键词。'
+                ? t('Try a different type or clear the search field.')
                 : showComposer
-                ? '在上方记录第一条灵感、粘贴链接或拖入文件，建立你的个人知识库。'
-                : '当你在这里收藏或整理内容后，它们会出现在此处。'}
+                ? t('Add an idea, paste a link, or drop a file above to start your library.')
+                : t('Items you favorite or organize will appear here.')}
             </p>
             {items.length > 0 && (
               <button
@@ -201,7 +203,7 @@ export function LibraryPage({
                   setLocalFilter('');
                 }}
               >
-                重置筛选
+                {t('Reset filters')}
               </button>
             )}
           </div>

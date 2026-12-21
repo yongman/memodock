@@ -1,3 +1,5 @@
+import { t, providerLabel } from '../i18n.js';
+import { LanguageSelect } from '../components/LanguageSelect.js';
 import { FormEvent, useEffect, useState } from 'react';
 import { apiBase, request } from '../api.js';
 import { Icon } from '../components/Icons.js';
@@ -54,7 +56,7 @@ export function SettingsPage({
           setModel(activeProvider.model ?? '');
         }
       })
-      .catch((error) => onStatus(error instanceof Error ? error.message : '设置读取失败'));
+      .catch((error) => onStatus(error instanceof Error ? error.message : t('Could not load settings')));
   }, []);
 
   const saveProvider = async (event: FormEvent) => {
@@ -72,9 +74,9 @@ export function SettingsPage({
       setApiKey('');
       const refreshed = await request('/api/v1/settings/providers').catch(() => ({ providers }));
       setProviders(refreshed.providers ?? []);
-      onStatus('模型设置已保存，密钥仅加密存储在服务端');
+      onStatus(t('Model settings saved. Keys are encrypted on the server.'));
     } catch (error) {
-      onStatus(error instanceof Error ? error.message : '保存失败');
+      onStatus(error instanceof Error ? error.message : t('Save failed'));
     }
   };
 
@@ -83,9 +85,9 @@ export function SettingsPage({
     try {
       const data = await request('/api/v1/settings/privacy', { method: 'PUT', body: JSON.stringify(policy) });
       setPolicy(data.policy);
-      onStatus('隐私策略已保存');
+      onStatus(t('Privacy policy saved'));
     } catch (error) {
-      onStatus(error instanceof Error ? error.message : '保存失败');
+      onStatus(error instanceof Error ? error.message : t('Save failed'));
     }
   };
 
@@ -103,15 +105,15 @@ export function SettingsPage({
       setApiTokens((current) => [data.apiToken, ...current]);
       setNewToken(data.token);
       setTokenName('');
-      onStatus('Token 已创建，请立即复制保存');
+      onStatus(t('Token created. Copy it now.'));
     } catch (error) {
-      onStatus(error instanceof Error ? error.message : 'Token 创建失败');
+      onStatus(error instanceof Error ? error.message : t('Could not create token'));
     }
   };
 
   const deleteAccount = async () => {
-    if (!window.confirm('删除账户会级联清理所有内容、附件、索引、会话、Token 和分享记录。确定继续吗？')) return;
-    const password = window.prompt('输入当前密码确认删除');
+    if (!window.confirm(t('Delete this account and all items, attachments, indexes, conversations, tokens, and shares?'))) return;
+    const password = window.prompt(t('Enter your current password to confirm deletion'));
     if (!password) return;
     try {
       await request('/api/v1/auth/account', {
@@ -120,7 +122,7 @@ export function SettingsPage({
       });
       onDeleted();
     } catch (error) {
-      onStatus(error instanceof Error ? error.message : '账户删除失败');
+      onStatus(error instanceof Error ? error.message : t('Could not delete account'));
     }
   };
 
@@ -131,40 +133,40 @@ export function SettingsPage({
     try {
       const data = await request('/api/v1/import', { method: 'POST', body: form });
       setImportFile(null);
-      onStatus(`已导入 ${data.imported} 条内容`);
+      onStatus(t('Imported: {count}', { count: data.imported }));
     } catch (error) {
-      onStatus(error instanceof Error ? error.message : '导入失败');
+      onStatus(error instanceof Error ? error.message : t('Import failed'));
     }
   };
 
   const tabs: Array<[SettingsTab, string]> = [
-    ['ai', '外观与 AI 模型'],
-    ['privacy', '隐私处理范围'],
-    ['tokens', '开放 API Token'],
-    ['data', '数据导出与迁移'],
-    ['account', '账号安全']
+    ['ai', t('Appearance & AI')],
+    ['privacy', t('Privacy settings')],
+    ['tokens', t('API tokens')],
+    ['data', t('Import & export')],
+    ['account', t('Account security')]
   ];
 
   return (
     <div className="page-body">
       <div className="page-heading">
         <div>
-          <h1>设置</h1>
-          <p className="page-subtitle">掌控你的外观偏好、模型通道、隐私边界与个人数据主权。</p>
+          <h1>{t('Settings')}</h1>
+          <p className="page-subtitle">{t('Manage appearance, models, privacy, and your data.')}</p>
         </div>
         <a
           className="secondary-button"
           href="https://github.com/yongman/memodock"
           target="_blank"
           rel="noopener noreferrer"
-          aria-label="GitHub 开源仓库（在新标签页打开）"
+          aria-label={t('GitHub repository (opens in a new tab)')}
         >
-          GitHub 开源仓库
+          {t('GitHub repository')}
           <Icon name="arrow-up-right" size={14} />
         </a>
       </div>
 
-      <div className="settings-tabs" role="tablist" aria-label="设置分类">
+      <div className="settings-tabs" role="tablist" aria-label={t('Settings sections')}>
         {tabs.map(([key, label]) => (
           <button
             key={key}
@@ -182,13 +184,14 @@ export function SettingsPage({
       {tab === 'ai' && (
         <div className="settings-stack">
           <section className="surface-card">
-            <div className="section-label">界面外观</div>
-            <p className="muted small-copy">选择最适合你当前阅读与写作环境的光感主题。</p>
+            <div className="section-label">{t('Appearance')}</div>
+            <label className="language-setting">{t('Language')}<LanguageSelect /></label>
+            <p className="muted small-copy">{t('Choose a theme for reading and writing.')}</p>
             <div className="theme-selector">
               {([
-                ['light', '温润纸感', 'sun'],
-                ['dark', '松烟深墨', 'moon'],
-                ['system', '跟随系统', 'monitor']
+                ['light', t('Light paper'), 'sun'],
+                ['dark', t('Dark ink'), 'moon'],
+                ['system', t('System'), 'monitor']
               ] as const).map(([mode, label, icon]) => (
                 <button
                   key={mode}
@@ -204,48 +207,48 @@ export function SettingsPage({
           </section>
 
           <section className="surface-card">
-            <div className="section-label">AI Provider 通道</div>
+            <div className="section-label">{t('AI provider')}</div>
             <p className="muted small-copy">
-              API Key 仅提交至服务端并经 AES-256-GCM 加密存储，不会回传浏览器。无外部密钥时仍可使用本地证据模式。
+              {t('Your API key is stored on the server using AES-256-GCM encryption and is never sent back to the browser. Local evidence mode works without an external key.')}
             </p>
             {providers.length > 0 && (
               <div className="configured-providers">
                 {providers.map((entry) => (
-                  <span key={entry.provider} className={`meta-chip ${entry.isDefault ? 'is-accent' : ''}`}>
-                    {entry.provider}{entry.model ? ` · ${entry.model}` : ''}{entry.hasApiKey ? ' · 已配置密钥' : ''}
+                  <span key={providerLabel(entry.provider)} className={`meta-chip ${entry.isDefault ? 'is-accent' : ''}`}>
+                    {providerLabel(entry.provider)}{entry.model ? ` · ${entry.model}` : ''}{entry.hasApiKey ? ` ${t('· Key configured')}` : ''}
                   </span>
                 ))}
               </div>
             )}
             <form onSubmit={saveProvider}>
               <label>
-                Provider
+                {t('Provider')}
                 <select value={provider} onChange={(event) => setProvider(event.target.value)}>
-                  <option value="none">无 AI / 本地证据模式</option>
-                  <option value="openai-compatible">OpenAI-compatible</option>
+                  <option value="none">{t('No AI / local evidence')}</option>
+                  <option value="openai-compatible">{t('OpenAI-compatible')}</option>
                   <option value="anthropic">Anthropic</option>
-                  <option value="ollama">Ollama（本机 / 局域网）</option>
-                  <option value="custom">自定义 OpenAI-compatible</option>
+                  <option value="ollama">{t('Ollama (local or LAN)')}</option>
+                  <option value="custom">{t('Custom OpenAI-compatible provider')}</option>
                 </select>
               </label>
               {provider !== 'none' && (
                 <>
                   <label>
-                    Endpoint URL
+                    {t('Endpoint URL')}
                     <input value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} placeholder="https://api.example.com" />
                   </label>
                   <label>
-                    模型名称
-                    <input value={model} onChange={(event) => setModel(event.target.value)} placeholder="例如 gpt-4o-mini / claude-3-5-sonnet / qwen2.5" />
+                    {t('Model name')}
+                    <input value={model} onChange={(event) => setModel(event.target.value)} placeholder={t('For example, gpt-4o-mini / claude-3-5-sonnet / qwen2.5')} />
                   </label>
                   <label>
-                    API Key
-                    <input value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder="留空则保留已有密钥" type="password" />
+                    {t('API Key')}
+                    <input value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder={t('Leave blank to keep the existing key')} type="password" />
                   </label>
                 </>
               )}
               <div className="row-actions">
-                <button className="primary-button" type="submit">保存 Provider 设置</button>
+                <button className="primary-button" type="submit">{t('Save provider settings')}</button>
               </div>
             </form>
           </section>
@@ -254,8 +257,8 @@ export function SettingsPage({
 
       {tab === 'privacy' && (
         <section className="surface-card">
-          <div className="section-label">隐私与数据处理边界</div>
-          <p className="muted small-copy">问答、评测和向量索引都遵循此策略。「仅本机处理」的条目仍会同步到你的知迹服务器，但会从云端模型请求中排除。</p>
+          <div className="section-label">{t('Privacy and data processing')}</div>
+          <p className="muted small-copy">{t('This policy applies to Q&A, evaluations, and vector indexing. Local-only items sync to your MemoDock server and are excluded from cloud requests.')}</p>
           <form onSubmit={savePrivacy}>
             <label className="check-card">
               <input
@@ -264,8 +267,8 @@ export function SettingsPage({
                 onChange={(event) => setPolicy({ ...policy, cloudAllowed: event.target.checked })}
               />
               <div>
-                <strong>允许云端模型处理符合策略的内容</strong>
-                <small>云端问答和评测会发送问题原文。运行私密评测前，请关闭此选项并保存隐私策略。</small>
+                <strong>{t('Allow cloud models to process eligible content')}</strong>
+                <small>{t('Cloud Q&A and evaluations send the original question. Disable this option and save before running private evaluations.')}</small>
               </div>
             </label>
             <label className="check-card">
@@ -275,35 +278,35 @@ export function SettingsPage({
                 onChange={(event) => setPolicy({ ...policy, localFirst: event.target.checked })}
               />
               <div>
-                <strong>优先使用本地模型或本地证据模式</strong>
-                <small>开启后，问答、评测和向量索引都在知迹服务器上处理。</small>
+                <strong>{t('Prefer local models or local evidence')}</strong>
+                <small>{t('Process Q&A, evaluations, and vector indexing on your MemoDock server.')}</small>
               </div>
             </label>
             <div className="edit-two-col">
               <label>
-                敏感内容策略
+                {t('Sensitive content policy')}
                 <select
                   value={policy.cloudContentScope}
                   onChange={(event) => setPolicy({ ...policy, cloudContentScope: event.target.value as PrivacyPolicy['cloudContentScope'] })}
                 >
-                  <option value="standard_only">仅允许标准内容使用云端模型</option>
-                  <option value="all">允许标准和敏感内容使用云端模型</option>
+                  <option value="standard_only">{t('Send only standard content to cloud models')}</option>
+                  <option value="all">{t('Allow standard and sensitive content in cloud requests')}</option>
                 </select>
               </label>
               <label>
-                新捕获内容默认分类
+                {t('Default privacy for new captures')}
                 <select
                   value={policy.defaultPrivacyClass}
                   onChange={(event) => setPolicy({ ...policy, defaultPrivacyClass: event.target.value as PrivacyPolicy['defaultPrivacyClass'] })}
                 >
-                  <option value="standard">按策略处理</option>
-                  <option value="sensitive">敏感内容</option>
-                  <option value="local_only">仅本机处理</option>
+                  <option value="standard">{t('Apply account policy')}</option>
+                  <option value="sensitive">{t('Sensitive content')}</option>
+                  <option value="local_only">{t('Process locally only')}</option>
                 </select>
               </label>
             </div>
             <div className="row-actions">
-              <button className="primary-button" type="submit">保存隐私策略</button>
+              <button className="primary-button" type="submit">{t('Save privacy policy')}</button>
             </div>
           </form>
         </section>
@@ -311,16 +314,16 @@ export function SettingsPage({
 
       {tab === 'tokens' && (
         <section className="surface-card">
-          <div className="section-label">开放 API Token</div>
-          <p className="muted small-copy">完整 Token 仅在创建时展示一次。撤销后立即失效。</p>
+          <div className="section-label">{t('API tokens')}</div>
+          <p className="muted small-copy">{t('The full token appears only once. Revocation takes effect immediately.')}</p>
           <form className="inline-create" onSubmit={createToken}>
-            <select aria-label="Token 用途" value={tokenType} onChange={event => setTokenType(event.target.value)}>
-              <option value="api">开放 API · 剪藏、检索与同步</option>
-              <option value="mcp">MCP · 笔记与 Agent 记忆</option>
+            <select aria-label={t('Token purpose')} value={tokenType} onChange={event => setTokenType(event.target.value)}>
+              <option value="api">{t('API · Clipping, search, and sync')}</option>
+              <option value="mcp">{t('MCP · Notes and agent memories')}</option>
             </select>
-            {tokenType === 'mcp' && <span className="muted small-copy">允许 Agent 读取、新建、修改和删除本账号的笔记与记忆。</span>}
-            <input aria-label="Token 名称" required maxLength={80} value={tokenName} onChange={(event) => setTokenName(event.target.value)} placeholder="Token 名称" />
-            <button className="primary-button" type="submit">创建 Token</button>
+            {tokenType === 'mcp' && <span className="muted small-copy">{t('Agents can read, create, edit, and delete this account’s notes and memories.')}</span>}
+            <input aria-label={t('Token name')} required maxLength={80} value={tokenName} onChange={(event) => setTokenName(event.target.value)} placeholder={t('Token name')} />
+            <button className="primary-button" type="submit">{t('Create token')}</button>
           </form>
 
           {newToken && (
@@ -332,21 +335,21 @@ export function SettingsPage({
                 onClick={async () => {
                   try {
                     await navigator.clipboard.writeText(newToken);
-                    onStatus('Token 已复制到剪贴板');
+                    onStatus(t('Token copied to clipboard'));
                   } catch {
-                    onStatus('请选中完整 Token 手动复制');
+                    onStatus(t('Select the entire token and copy it manually.'));
                   }
                 }}
               >
                 <Icon name="copy" size={13} />
-                <span>复制</span>
+                <span>{t('Copy')}</span>
               </button>
             </div>
           )}
 
           <div className="token-list">
             {apiTokens.length === 0 ? (
-              <p className="muted small-copy empty-inline">还没有创建 API Token。</p>
+              <p className="muted small-copy empty-inline">{t('No API tokens yet.')}</p>
             ) : (
               apiTokens.map((token) => (
                 <div className="token-row" key={token.id}>
@@ -362,13 +365,13 @@ export function SettingsPage({
                         await request(`/api/v1/settings/api-tokens/${token.id}`, { method: 'DELETE' });
                         setApiTokens((current) => current.filter((item) => item.id !== token.id));
                         if (newToken.startsWith(token.tokenPrefix)) setNewToken('');
-                        onStatus('Token 已撤销');
+                        onStatus(t('Token revoked'));
                       } catch {
-                        onStatus('Token 撤销失败，请重试');
+                        onStatus(t('Could not revoke token. Try again.'));
                       }
                     }}
                   >
-                    撤销
+                    {t('Revoke')}
                   </button>
                 </div>
               ))
@@ -379,21 +382,21 @@ export function SettingsPage({
 
       {tab === 'data' && (
         <section className="surface-card">
-          <div className="section-label">数据导出与迁移</div>
-          <p className="muted small-copy">你的数据完全属于你。随时导出全部未删除内容、标签和集合，或从 JSON / Markdown / ZIP 备份一键恢复。</p>
+          <div className="section-label">{t('Import & export')}</div>
+          <p className="muted small-copy">{t('Export all your items, tags, and collections, or restore a JSON, Markdown, or ZIP backup.')}</p>
           <div className="export-actions">
-            <a className="secondary-button" href={`${apiBase}/api/v1/export?format=json`}>导出 JSON</a>
-            <a className="secondary-button" href={`${apiBase}/api/v1/export?format=markdown`}>导出 Markdown</a>
-            <a className="secondary-button" href={`${apiBase}/api/v1/account/backup?format=zip`}>下载完整备份 ZIP</a>
+            <a className="secondary-button" href={`${apiBase}/api/v1/export?format=json`}>{t('Export JSON')}</a>
+            <a className="secondary-button" href={`${apiBase}/api/v1/export?format=markdown`}>{t('Export Markdown')}</a>
+            <a className="secondary-button" href={`${apiBase}/api/v1/account/backup?format=zip`}>{t('Download full ZIP backup')}</a>
           </div>
           <label className="import-drop">
             <Icon name="file" size={18} />
-            <span>{importFile ? `准备导入：${importFile.name}` : '点击选择 JSON / Markdown / ZIP 备份文件'}</span>
+            <span>{importFile ? t('Ready to import: {file}', { file: importFile.name }) : t('Choose a JSON, Markdown, or ZIP backup')}</span>
             <input type="file" accept=".json,.md,.markdown,.zip" onChange={(event) => setImportFile(event.target.files?.[0] ?? null)} />
           </label>
           {importFile && (
             <div className="row-actions">
-              <button type="button" className="primary-button" onClick={importData}>开始导入 {importFile.name}</button>
+              <button type="button" className="primary-button" onClick={importData}>{t('Import file')} {importFile.name}</button>
             </div>
           )}
         </section>
@@ -401,13 +404,13 @@ export function SettingsPage({
 
       {tab === 'account' && (
         <section className="surface-card danger-card">
-          <div className="section-label">账号与不可逆操作</div>
+          <div className="section-label">{t('Account deletion')}</div>
           <p className="muted small-copy">
-            当前登录账号：<strong>{user.displayName}</strong>（{user.email}）。删除账户将级联清除所有笔记、附件、全文与向量索引、对话、Provider 密钥、API Token 及公开分享。
+            {t('Signed in as')} <strong>{user.displayName}</strong> ({user.email}){t('. Deleting your account removes all notes, attachments, full-text and vector indexes, conversations, provider keys, API tokens, and public shares.')}
           </p>
           <button type="button" className="danger-button" onClick={deleteAccount}>
             <Icon name="trash" size={14} />
-            <span>永久删除我的账户</span>
+            <span>{t('Permanently delete my account')}</span>
           </button>
         </section>
       )}

@@ -1,3 +1,4 @@
+import { t, formatNumber, locale } from '../i18n.js';
 import { useEffect, useState } from 'react';
 import { formatRelativeDate, request } from '../api.js';
 import { Icon } from '../components/Icons.js';
@@ -31,7 +32,7 @@ export function MemoriesPage({ onStatus }: { onStatus: (message: string) => void
 
   async function change(id: string, content?: string) {
     const deleting = content === undefined;
-    if (saving || (deleting && !window.confirm('永久删除这条记忆？此操作无法撤销。'))) return;
+    if (saving || (deleting && !window.confirm(t('Delete this memory permanently? This cannot be undone.')))) return;
     setSaving(true);
     try {
       await request(id ? `${path}/${id}` : path, {
@@ -46,9 +47,9 @@ export function MemoriesPage({ onStatus }: { onStatus: (message: string) => void
         setQuery('');
         setFilter({ q: '', offset: 0 });
       }
-      onStatus(deleting ? '已删除记忆' : '已保存记忆');
+      onStatus(deleting ? t('Memory deleted') : t('Memory saved'));
     } catch (error) {
-      onStatus(error instanceof Error ? error.message : '操作失败，请重试');
+      onStatus(error instanceof Error ? error.message : t('Action failed. Try again.'));
     } finally {
       setSaving(false);
     }
@@ -60,14 +61,14 @@ export function MemoriesPage({ onStatus }: { onStatus: (message: string) => void
       void change(draft.id, draft.content);
     }}>
       <label>
-        {draft.id ? '编辑记忆' : '新建记忆'}
+        {draft.id ? t('Edit memory') : t('New memory')}
         <textarea autoFocus required maxLength={8000} value={draft.content} disabled={saving}
-          placeholder="例如，项目文档使用简体中文。" onChange={event => setDraft({ ...draft, content: event.target.value })} />
+          placeholder={t('For example, write project docs in Simplified Chinese.')} onChange={event => setDraft({ ...draft, content: event.target.value })} />
       </label>
       <div className="memory-actions">
-        <small className="muted">{draft.content.length} / 8000</small>
-        <button className="secondary-button" type="button" disabled={saving} onClick={() => setDraft(undefined)}>取消</button>
-        <button className="primary-button" disabled={saving || !draft.content.trim()}>保存记忆</button>
+        <small className="muted">{formatNumber(draft.content.length)} / {formatNumber(8000)}</small>
+        <button className="secondary-button" type="button" disabled={saving} onClick={() => setDraft(undefined)}>{t('Cancel')}</button>
+        <button className="primary-button" disabled={saving || !draft.content.trim()}>{t('Save memory')}</button>
       </div>
     </form>
   );
@@ -76,11 +77,11 @@ export function MemoriesPage({ onStatus }: { onStatus: (message: string) => void
     <div className="page-body">
       <div className="page-heading">
         <div>
-          <h1>Agent 记忆</h1>
-          <p className="page-subtitle">授权给本账号的 Agent 共享这些记忆。笔记搜索和 AI 问答只检索知识库。</p>
+          <h1>{t('Agent memories')}</h1>
+          <p className="page-subtitle">{t('Agents authorized on this account share these memories. Note search and AI Q&A use only your library.')}</p>
         </div>
         <button className="primary-button" disabled={busy} onClick={() => setDraft({ id: '', content: '' })}>
-          <Icon name="plus" size={16} />新建记忆
+          <Icon name="plus" size={16} />{t('New memory')}
         </button>
       </div>
       <form className="search-hero-bar" onSubmit={event => {
@@ -88,18 +89,18 @@ export function MemoriesPage({ onStatus }: { onStatus: (message: string) => void
         setFilter({ q: query.trim(), offset: 0 });
       }}>
         <Icon name="search" size={19} className="search-hero-icon" />
-        <input aria-label="搜索记忆" placeholder="搜索记忆…" maxLength={500} value={query} disabled={busy}
+        <input aria-label={t('Search memories')} placeholder={t('Search memories…')} maxLength={500} value={query} disabled={busy}
           onChange={event => setQuery(event.target.value)} />
-        {(query || filter.q) && <button type="button" aria-label="清空搜索" className="ghost-icon-btn" disabled={busy}
+        {(query || filter.q) && <button type="button" aria-label={t('Clear search')} className="ghost-icon-btn" disabled={busy}
           onClick={() => { setQuery(''); setFilter({ q: '', offset: 0 }); }}><Icon name="close" size={15} /></button>}
-        <button className="primary-button" disabled={busy}>搜索</button>
+        <button className="primary-button" disabled={busy}>{t('Search')}</button>
       </form>
       <div className="memory-results">
         {draft?.id === '' && <div className="surface-card">{editor}</div>}
         {failed ? (
-          <div className="error-banner" role="alert">记忆加载失败。<button className="ghost-xs" onClick={() => setFilter({ ...filter })}>重试</button></div>
+          <div className="error-banner" role="alert">{t('Could not load memories.')}<button className="ghost-xs" onClick={() => setFilter({ ...filter })}>{t('Try again')}</button></div>
         ) : !page ? (
-          <p className="muted">正在加载记忆…</p>
+          <p className="muted">{t('Loading memories…')}</p>
         ) : page.memories.length ? (
           <div className="surface-card">
             {page.memories.map(memory => (
@@ -107,11 +108,11 @@ export function MemoriesPage({ onStatus }: { onStatus: (message: string) => void
                 {draft?.id === memory.id ? editor : <>
                   <p>{memory.content}</p>
                   <div className="memory-actions">
-                    <time className="muted" dateTime={memory.updatedAt} title={new Date(memory.updatedAt).toLocaleString()}>
-                      更新于{formatRelativeDate(memory.updatedAt)}
+                    <time className="muted" dateTime={memory.updatedAt} title={new Date(memory.updatedAt).toLocaleString(locale)}>
+                      {t('Updated')}{formatRelativeDate(memory.updatedAt)}
                     </time>
-                    <button className="ghost-xs" disabled={busy} onClick={() => setDraft(memory)}><Icon name="edit" size={14} />编辑</button>
-                    <button className="ghost-xs" disabled={busy} onClick={() => void change(memory.id)}><Icon name="trash" size={14} />删除</button>
+                    <button className="ghost-xs" disabled={busy} onClick={() => setDraft(memory)}><Icon name="edit" size={14} />{t('Edit')}</button>
+                    <button className="ghost-xs" disabled={busy} onClick={() => void change(memory.id)}><Icon name="trash" size={14} />{t('Delete')}</button>
                   </div>
                 </>}
               </article>
@@ -120,15 +121,15 @@ export function MemoriesPage({ onStatus }: { onStatus: (message: string) => void
         ) : !draft && (
           <div className="empty-state">
             <div className="empty-icon-ring"><Icon name="message" size={22} /></div>
-            <strong>{filter.q ? '没有匹配的记忆' : '还没有记忆'}</strong>
-            <p>{filter.q ? '换个关键词，或清空搜索查看全部记忆。' : '新建一条记忆，或在设置中创建 MCP Token 供 Agent 保存记忆。'}</p>
+            <strong>{filter.q ? t('No matching memories') : t('No memories yet')}</strong>
+            <p>{filter.q ? t('Try another keyword or clear your search to see all memories.') : t('Create a memory or generate an MCP token in Settings so an agent can save memories.')}</p>
           </div>
         )}
         {page && (filter.offset > 0 || page.hasMore) && (
           <div className="memory-actions">
-            <span>第 {filter.offset / limit + 1} 页</span>
-            <button className="secondary-button" disabled={busy || !filter.offset} onClick={() => setFilter({ ...filter, offset: filter.offset - limit })}>上一页</button>
-            <button className="secondary-button" disabled={busy || !page.hasMore} onClick={() => setFilter({ ...filter, offset: filter.offset + limit })}>下一页</button>
+            <span>{t('Page {page}', { page: filter.offset / limit + 1 })}</span>
+            <button className="secondary-button" disabled={busy || !filter.offset} onClick={() => setFilter({ ...filter, offset: filter.offset - limit })}>{t('Previous')}</button>
+            <button className="secondary-button" disabled={busy || !page.hasMore} onClick={() => setFilter({ ...filter, offset: filter.offset + limit })}>{t('Next')}</button>
           </div>
         )}
       </div>

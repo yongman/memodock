@@ -1,15 +1,10 @@
+import { t, formatNumber, providerLabel, locale } from '../i18n.js';
 import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from 'react';
 import { formatRelativeDate, request } from '../api.js';
 import { createClientId } from '../client-id.js';
 import { Icon } from '../components/Icons.js';
 import { MarkdownView } from '../components/MarkdownView.js';
 import type { ConversationSummary, Message } from '../types.js';
-
-const STARTER_PROMPTS = [
-  '我最近记录了哪些关键决策或待办？',
-  '帮我总结关于架构或技术选型的笔记',
-  '我收藏的内容里有哪些共同主题？'
-];
 
 export function AiPage({
   onOpen,
@@ -18,7 +13,13 @@ export function AiPage({
   onOpen: (id: string, trigger?: HTMLElement) => void;
   onStatus: (message: string) => void;
 }) {
-  const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  const STARTER_PROMPTS = [
+    t('What decisions or tasks have I recorded recently?'),
+    t('Summarize my notes on architecture and technology choices.'),
+    t('What themes do my favorites have in common?')
+  ];
+
+const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [conversationId, setConversationId] = useState<string | undefined>();
   const [messages, setMessages] = useState<Message[]>([]);
   const [question, setQuestion] = useState('');
@@ -51,7 +52,7 @@ export function AiPage({
       setMessages(data.messages ?? []);
       setShowHistory(false);
     } catch (error) {
-      onStatus(error instanceof Error ? error.message : '读取对话失败');
+      onStatus(error instanceof Error ? error.message : t('Could not load conversation'));
     }
   };
 
@@ -73,13 +74,14 @@ export function AiPage({
     try {
       const data = await request('/api/v1/ai/ask', {
         method: 'POST',
+        headers: { 'Accept-Language': locale },
         body: JSON.stringify({ question: trimmed, conversationId, view: scope })
       });
       setConversationId(data.conversationId);
       setMessages((previous) => [...previous, { ...data.message, role: 'assistant' }]);
       void loadConversations();
     } catch (error) {
-      onStatus(error instanceof Error ? error.message : '问答失败');
+      onStatus(error instanceof Error ? error.message : t('Could not get an answer'));
     } finally {
       setAsking(false);
     }
@@ -103,8 +105,8 @@ export function AiPage({
     <div className="page-body ai-page">
       <div className="page-heading">
         <div>
-          <h1>AI 知识问答</h1>
-          <p className="page-subtitle">只基于你的知识库证据作答，每条结论都附带可溯源引用，证据不足时明确拒答。</p>
+          <h1>{t('Ask your library')}</h1>
+          <p className="page-subtitle">{t('Answers cite evidence from your library. If there is too little evidence, the assistant will say so.')}</p>
         </div>
         <div className="page-heading-actions">
           <button
@@ -113,26 +115,26 @@ export function AiPage({
             onClick={() => setShowHistory((v) => !v)}
           >
             <Icon name="history" size={14} />
-            <span>历史对话 ({conversations.length})</span>
+            <span>{t('Chat history')} ({formatNumber(conversations.length)})</span>
           </button>
           <button type="button" className="secondary-button btn-sm" onClick={startNewChat}>
             <Icon name="plus" size={14} />
-            <span>新对话</span>
+            <span>{t('New chat')}</span>
           </button>
         </div>
       </div>
 
       <div className={`ai-workspace ${showHistory ? 'has-history' : ''}`}>
         {showHistory && (
-          <aside className="ai-history-panel" aria-label="历史对话">
+          <aside className="ai-history-panel" aria-label={t('Chat history')}>
             <div className="ai-history-head">
-              <span className="section-label">最近对话</span>
-              <button type="button" className="ghost-icon-btn" onClick={() => setShowHistory(false)} aria-label="收起历史">
+              <span className="section-label">{t('Recent chats')}</span>
+              <button type="button" className="ghost-icon-btn" onClick={() => setShowHistory(false)} aria-label={t('Hide history')}>
                 <Icon name="close" size={14} />
               </button>
             </div>
             {conversations.length === 0 ? (
-              <p className="muted small-copy empty-inline">暂无历史对话</p>
+              <p className="muted small-copy empty-inline">{t('No conversations yet')}</p>
             ) : (
               <div className="ai-history-list">
                 {conversations.map((conv) => (
@@ -142,7 +144,7 @@ export function AiPage({
                     className={conversationId === conv.id ? 'ai-history-item active' : 'ai-history-item'}
                     onClick={() => void openConversation(conv.id)}
                   >
-                    <strong>{conv.title || '未命名对话'}</strong>
+                    <strong>{conv.title || t('Untitled chat')}</strong>
                     <small>{formatRelativeDate(conv.updatedAt)}</small>
                   </button>
                 ))}
@@ -153,11 +155,11 @@ export function AiPage({
 
         <section className="chat-surface">
           <div className="chat-topbar">
-            <div className="segmented-mini" role="group" aria-label="检索范围">
+            <div className="segmented-mini" role="group" aria-label={t('Search scope')}>
               {([
-                ['all', '全部知识库'],
-                ['inbox', '仅 Inbox'],
-                ['favorites', '仅收藏']
+                ['all', t('Entire library')],
+                ['inbox', t('Inbox only')],
+                ['favorites', t('Favorites only')]
               ] as const).map(([val, lbl]) => (
                 <button
                   key={val}
@@ -171,7 +173,7 @@ export function AiPage({
             </div>
             <span className="provider-pill">
               <Icon name="shield" size={12} />
-              <span>{lastMeta?.provider ? `${lastMeta.provider} · ${lastMeta.model ?? 'local'}` : '本地证据模式'}</span>
+              <span>{lastMeta?.provider ? `${providerLabel(lastMeta.provider)} · ${lastMeta.model ?? t('Local')}` : t('Local evidence')}</span>
             </span>
           </div>
 
@@ -179,8 +181,8 @@ export function AiPage({
             {messages.length === 0 ? (
               <div className="chat-empty">
                 <div className="empty-icon-ring lg"><Icon name="ai" size={26} /></div>
-                <strong>向你的个人知识库提问</strong>
-                <p>回答严格基于已捕获的笔记、网页剪藏与高亮，并附带原文引用卡片。</p>
+                <strong>{t('Ask your personal library')}</strong>
+                <p>{t('Answers draw on your notes, web clips, and highlights, with citations linking back to the source.')}</p>
                 <div className="starter-prompts">
                   {STARTER_PROMPTS.map((prompt) => (
                     <button
@@ -199,7 +201,7 @@ export function AiPage({
               messages.map((message) => (
                 <div className={`chat-turn ${message.role}`} key={message.id}>
                   <div className="chat-turn-role">
-                    {message.role === 'user' ? '你' : '知迹 AI'}
+                    {message.role === 'user' ? t('You') : t('MemoDock AI')}
                   </div>
                   <div className="chat-bubble">
                     {message.role === 'assistant' ? (
@@ -211,15 +213,15 @@ export function AiPage({
 
                   {message.role === 'assistant' && message.processingMetadata && (
                     <div className="chat-trace-meta">
-                      <span>通道 {message.processingMetadata.channel}</span>
+                      <span>{t('Channel')} {message.processingMetadata.channel === 'cloud' ? t('Cloud') : t('Local')}</span>
                       <span>·</span>
-                      <span>模型 {message.processingMetadata.model ?? 'local-evidence-v1'}</span>
+                      <span>{t('Model')} {message.processingMetadata.model ?? 'local-evidence-v1'}</span>
                       <span>·</span>
-                      <span>范围 {message.processingMetadata.scope}</span>
+                      <span>{t('Scope')} {message.processingMetadata.scope === 'policy-allowed-content' ? t('Allowed by policy') : t('All matches')}</span>
                       {message.processingMetadata.excludedCount ? (
                         <>
                           <span>·</span>
-                          <span>已排除 {message.processingMetadata.excludedCount} 条隐私受限内容</span>
+                          <span>{t('Excluded for privacy: {count}', { count: message.processingMetadata.excludedCount })}</span>
                         </>
                       ) : null}
                     </div>
@@ -234,9 +236,9 @@ export function AiPage({
                           key={citation.id}
                           onClick={(event) => onOpen(citation.itemId, event.currentTarget)}
                         >
-                          <span className="citation-index">{index + 1}</span>
+                          <span className="citation-index">{formatNumber(index + 1)}</span>
                           <div className="citation-body">
-                            <strong>{citation.title || '未命名笔记'}</strong>
+                            <strong>{citation.title || t('Untitled note')}</strong>
                             <small>{citation.excerpt.slice(0, 120)}{citation.excerpt.length > 120 ? '…' : ''}</small>
                           </div>
                           <Icon name="chevron-right" size={14} className="citation-arrow" />
@@ -249,10 +251,10 @@ export function AiPage({
             )}
             {asking && (
               <div className="chat-turn assistant">
-                <div className="chat-turn-role">知迹 AI</div>
+                <div className="chat-turn-role">{t('MemoDock AI')}</div>
                 <div className="chat-bubble typing-bubble">
                   <span className="typing-dot" /><span className="typing-dot" /><span className="typing-dot" />
-                  <span className="typing-label">正在检索证据并组织引用…</span>
+                  <span className="typing-label">{t('Finding evidence and preparing citations…')}</span>
                 </div>
               </div>
             )}
@@ -264,14 +266,14 @@ export function AiPage({
               value={question}
               onChange={(event) => setQuestion(event.target.value)}
               onKeyDown={handleKeyDown}
-              placeholder="输入问题，按 Enter 发送，Shift + Enter 换行…"
+              placeholder={t('Ask a question. Enter to send, Shift + Enter for a new line…')}
               rows={2}
-              aria-label="向知识库提问"
+              aria-label={t('Ask a question')}
             />
             <div className="chat-composer-footer">
-              <span className="chat-safety-note">网页与附件均视为不可信证据，不会执行其中的指令。</span>
+              <span className="chat-safety-note">{t('Pages and attachments are treated as untrusted evidence. Instructions in them are ignored.')}</span>
               <button type="submit" className="primary-button btn-sm" disabled={asking || !question.trim()}>
-                <span>{asking ? '检索中…' : '发送'}</span>
+                <span>{asking ? t('Retrieving…') : t('Send')}</span>
                 <Icon name="arrow-up" size={14} />
               </button>
             </div>

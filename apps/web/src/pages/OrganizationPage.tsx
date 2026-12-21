@@ -1,3 +1,4 @@
+import { t, formatNumber, itemCount } from '../i18n.js';
 import { FormEvent, useEffect, useState } from 'react';
 import { request } from '../api.js';
 import { Icon } from '../components/Icons.js';
@@ -31,7 +32,7 @@ export function OrganizationPage({
         setTags(data.tags ?? []);
       }
     } catch (error) {
-      onStatus(error instanceof Error ? error.message : '读取失败');
+      onStatus(error instanceof Error ? error.message : t('Could not load data'));
     }
   };
 
@@ -54,7 +55,7 @@ export function OrganizationPage({
       const data = await request(`/api/v1/items?view=all&${param}`);
       setFilteredItems(data.items ?? []);
     } catch (error) {
-      onStatus(error instanceof Error ? error.message : '读取关联内容失败');
+      onStatus(error instanceof Error ? error.message : t('Could not load linked items'));
     } finally {
       setLoadingItems(false);
     }
@@ -71,14 +72,16 @@ export function OrganizationPage({
       setName('');
       setDescription('');
       await load();
-      onStatus(kind === 'collections' ? '集合已创建' : '标签已创建');
+      onStatus(kind === 'collections' ? t('Collection created') : t('Tag created'));
     } catch (error) {
-      onStatus(error instanceof Error ? error.message : '创建失败');
+      onStatus(error instanceof Error ? error.message : t('Could not create'));
     }
   };
 
   const removeEntry = async (id: string, entryName: string) => {
-    if (!window.confirm(`确定删除${kind === 'collections' ? '集合' : '标签'}「${entryName}」吗？笔记内容本身不会被删除。`)) return;
+    if (!window.confirm(kind === 'collections'
+      ? t('Delete collection “{name}”? Your notes will be kept.', { name: entryName })
+      : t('Delete tag “{name}”? Your notes will be kept.', { name: entryName }))) return;
     try {
       await request(`/api/v1/${kind}/${id}`, { method: 'DELETE' });
       if (selectedId === id) {
@@ -86,9 +89,9 @@ export function OrganizationPage({
         setFilteredItems([]);
       }
       await load();
-      onStatus('已删除');
+      onStatus(t('Deleted'));
     } catch (error) {
-      onStatus(error instanceof Error ? error.message : '删除失败');
+      onStatus(error instanceof Error ? error.message : t('Delete failed'));
     }
   };
 
@@ -99,11 +102,11 @@ export function OrganizationPage({
     <div className="page-body">
       <div className="page-heading">
         <div>
-          <h1>{kind === 'collections' ? '集合' : '标签'}</h1>
+          <h1>{kind === 'collections' ? t('Collections') : t('Tags')}</h1>
           <p className="page-subtitle">
             {kind === 'collections'
-              ? '按项目或主题把分散的笔记、链接与剪藏聚合成清晰目录。点击任意集合浏览内容。'
-              : '用轻量标签串联跨主题的知识节点。点击任意标签快速过滤相关条目。'}
+              ? t('Group notes, links, and clips by project or topic. Select a collection to browse its contents.')
+              : t('Use tags to connect topics. Select a tag to filter items.')}
           </p>
         </div>
       </div>
@@ -113,26 +116,26 @@ export function OrganizationPage({
           required
           value={name}
           onChange={(event) => setName(event.target.value)}
-          placeholder={kind === 'collections' ? '输入新集合名称…' : '输入新标签名称…'}
+          placeholder={kind === 'collections' ? t('New collection name…') : t('New tag name…')}
         />
         {kind === 'collections' && (
           <input
             value={description}
             onChange={(event) => setDescription(event.target.value)}
-            placeholder="一句话描述用途（可选）"
+            placeholder={t('Description (optional)')}
           />
         )}
         <button type="submit" className="primary-button">
           <Icon name="plus" size={15} />
-          <span>创建</span>
+          <span>{t('Create')}</span>
         </button>
       </form>
 
       {entries.length === 0 ? (
         <div className="empty-state compact">
           <div className="empty-icon-ring"><Icon name={kind === 'collections' ? 'collection' : 'tag'} size={22} /></div>
-          <strong>还没有{kind === 'collections' ? '集合' : '标签'}</strong>
-          <p>创建一个轻量入口，之后在笔记详情中点击即可一键关联。</p>
+          <strong>{kind === 'collections' ? t('No collections yet') : t('No tags yet.')}</strong>
+          <p>{t('Create one here, then link it from a note’s details.')}</p>
         </div>
       ) : (
         <div className="org-grid">
@@ -159,10 +162,10 @@ export function OrganizationPage({
                 <div className="org-card-text">
                   <strong>{kind === 'tags' ? `#${entry.name}` : entry.name}</strong>
                   {kind === 'collections' && (
-                    <small>{(entry as Collection).description || '暂无描述'}</small>
+                    <small>{(entry as Collection).description || t('No description')}</small>
                   )}
                 </div>
-                <span className="count-badge">{entry.itemCount ?? 0}</span>
+                <span className="count-badge">{formatNumber(entry.itemCount ?? 0)}</span>
                 <button
                   type="button"
                   className="ghost-icon-btn is-danger org-delete-btn"
@@ -170,8 +173,8 @@ export function OrganizationPage({
                     event.stopPropagation();
                     void removeEntry(entry.id, entry.name);
                   }}
-                  aria-label={`删除 ${entry.name}`}
-                  title="删除"
+                  aria-label={t('Delete {name}', { name: entry.name })}
+                  title={t('Delete')}
                 >
                   <Icon name="trash" size={14} />
                 </button>
@@ -185,8 +188,8 @@ export function OrganizationPage({
         <section className="drilldown-section">
           <div className="section-heading">
             <div>
-              <span className="section-label">{kind === 'collections' ? '集合内容' : '标签内容'}</span>
-              <h2>{kind === 'tags' ? `#${selectedEntry.name}` : selectedEntry.name} · {filteredItems.length} 条</h2>
+              <span className="section-label">{kind === 'collections' ? t('Collection items') : t('Tagged items')}</span>
+              <h2>{kind === 'tags' ? `#${selectedEntry.name}` : selectedEntry.name} · {itemCount(filteredItems.length)}</h2>
             </div>
             <button
               type="button"
@@ -196,7 +199,7 @@ export function OrganizationPage({
                 setFilteredItems([]);
               }}
             >
-              关闭预览
+              {t('Close preview')}
             </button>
           </div>
           {loadingItems ? (
@@ -210,8 +213,8 @@ export function OrganizationPage({
             </div>
           ) : filteredItems.length === 0 ? (
             <div className="empty-state compact">
-              <strong>这个{kind === 'collections' ? '集合' : '标签'}下还没有内容</strong>
-              <p>打开任意笔记详情，在「整理 & 历史」中即可关联到这里。</p>
+              <strong>{kind === 'collections' ? t('This collection is empty') : t('No items with this tag')}</strong>
+              <p>{t('Open a note and use Organize & history to link it here.')}</p>
             </div>
           ) : (
             <div className="item-grid">

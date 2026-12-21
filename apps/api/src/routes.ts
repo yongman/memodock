@@ -1345,7 +1345,8 @@ export async function registerRoutes(app: FastifyInstance) {
       q: input.question, view: input.view, collectionId: input.collectionId, tagId: input.tagId,
       limit: 8, offset: 0
     });
-    const generated = await answerWithEvidence(user.id, input.question, evidence);
+    const language = /^en\b/i.test(request.headers['accept-language'] ?? '') ? 'en' : 'zh-CN';
+    const generated = await answerWithEvidence(user.id, input.question, evidence, language);
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
@@ -1371,7 +1372,7 @@ export async function registerRoutes(app: FastifyInstance) {
           `INSERT INTO citations (message_id, owner_id, item_id, title, excerpt, source_url, locator)
            VALUES ($1, $2, $3, $4, $5, $6, $7)
            RETURNING id, item_id AS "itemId", title, excerpt, source_url AS "sourceUrl", locator`,
-          [assistantMessage.rows[0].id, user.id, item.id, item.title || '未命名笔记', item.body.slice(0, 360), item.sourceUrl, JSON.stringify({ position: 0 })]
+          [assistantMessage.rows[0].id, user.id, item.id, item.title || (language === 'en' ? 'Untitled note' : '未命名笔记'), item.body.slice(0, 360), item.sourceUrl, JSON.stringify({ position: 0 })]
         );
         citations.push(citation.rows[0]);
       }
