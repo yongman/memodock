@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>保存到 MemoDock</title>
+    <title data-i18n="saveTo">Save to MemoDock</title>
     <link rel="stylesheet" href="popup.css" />
   </head>
   <body>
@@ -11,53 +11,53 @@
       <header class="header">
         <div>
           <p class="eyebrow">MEMODOCK</p>
-          <h1>保存到知识库</h1>
+          <h1 data-i18n="library">Save to library</h1>
         </div>
-        <button id="open-settings" class="icon-button" type="button" title="扩展设置">⚙</button>
+        <button id="open-settings" class="icon-button" type="button" data-i18n-aria-label="settings" data-i18n-title="settings" title="Extension settings">⚙</button>
       </header>
 
       <label class="field">
-        <span>集合</span>
+        <span data-i18n="collection">Collection</span>
         <select id="collection">
-          <option value="">Inbox</option>
+          <option value="" data-i18n="inbox">Inbox</option>
         </select>
       </label>
 
       <label class="field">
-        <span>标签</span>
-        <input id="tags" type="text" placeholder="用逗号分隔，例如 reading, research" />
+        <span data-i18n="tags">Tags</span>
+        <input id="tags" type="text" data-i18n-placeholder="tagHint" placeholder="Comma-separated, e.g. reading, research" />
       </label>
 
       <label class="field">
-        <span>备注</span>
-        <textarea id="note" rows="3" placeholder="可选备注"></textarea>
+        <span data-i18n="note">Note</span>
+        <textarea id="note" rows="3" data-i18n-placeholder="noteHint" placeholder="Optional note"></textarea>
       </label>
 
-      <section class="capture-grid" aria-label="剪藏类型">
+      <section class="capture-grid" data-i18n-aria-label="mode" aria-label="Capture type">
         <button class="capture-button primary" data-mode="page" type="button">
-          <strong>整页正文</strong>
-          <small>正文、来源和快照</small>
+          <strong data-i18n="page">Full page</strong>
+          <small data-i18n="pageHint">Text, source, snapshot</small>
         </button>
         <button class="capture-button" data-mode="selection" type="button">
-          <strong>当前选区</strong>
-          <small>选区和前后文</small>
+          <strong data-i18n="selection">Selection</strong>
+          <small data-i18n="selectionHint">Text and context</small>
         </button>
         <button class="capture-button" data-mode="url" type="button">
-          <strong>仅 URL</strong>
-          <small>标题和来源</small>
+          <strong data-i18n="url">URL only</strong>
+          <small data-i18n="urlHint">Title and source</small>
         </button>
         <button class="capture-button" data-mode="screenshot" type="button">
-          <strong>截图</strong>
-          <small>可见区域和正文</small>
+          <strong data-i18n="screenshot">Screenshot</strong>
+          <small data-i18n="screenshotHint">Visible area and text</small>
         </button>
       </section>
 
-      <div id="status" class="status" role="status">准备就绪</div>
+      <div id="status" class="status" role="status" data-i18n="ready">Ready</div>
       <div class="queue-row">
-        <span id="queue-count">同步队列 0</span>
-        <button id="retry" class="text-button" type="button">重试失败项</button>
+        <span id="queue-count" data-i18n="queue">Sync queue</span>
+        <button id="retry" class="text-button" type="button" data-i18n="retry">Retry failed items</button>
       </div>
     </main>
-    <script src="popup.js"></script>
+    <script type="module" src="popup.js"></script>
   </body>
 </html>

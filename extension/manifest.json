@@ -1,8 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "MemoDock Web Clipper",
+  "default_locale": "en",
+  "name": "__MSG_name__",
   "version": "0.1.0",
-  "description": "Capture pages, selections, URLs and screenshots into MemoDock.",
+  "description": "__MSG_summary__",
   "minimum_chrome_version": "96",
   "permissions": [
     "activeTab",
@@ -22,7 +23,7 @@
     "type": "module"
   },
   "action": {
-    "default_title": "Save to MemoDock",
+    "default_title": "__MSG_saveTo__",
     "default_popup": "src/popup.html"
   },
   "options_page": "src/options.html",
@@ -32,20 +33,20 @@
         "default": "Alt+Shift+M",
         "mac": "MacCtrl+Shift+M"
       },
-      "description": "Capture the current page"
+      "description": "__MSG_pageCommand__"
     },
     "capture-selection": {
       "suggested_key": {
         "default": "Alt+Shift+S",
         "mac": "MacCtrl+Shift+S"
       },
-      "description": "Capture the current selection"
+      "description": "__MSG_selectionCommand__"
     },
     "capture-url": {
-      "description": "Save the current URL and title"
+      "description": "__MSG_urlCommand__"
     },
     "capture-screenshot": {
-      "description": "Capture the visible tab as a screenshot"
+      "description": "__MSG_screenshotCommand__"
     }
   }
 }

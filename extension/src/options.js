@@ -1,3 +1,8 @@
+import { loadLanguage, translatePage } from "./i18n.js";
+
+let language = await loadLanguage();
+translatePage(language);
+
 const $ = (selector) => document.querySelector(selector);
 
 function sendMessage(message) {
@@ -13,7 +18,8 @@ function sendMessage(message) {
 }
 
 function setStatus(message, tone = "") {
-  $("#status").textContent = message;
+  $("#status").dataset.i18n = message;
+  $("#status").textContent = language.text(message);
   $("#status").className = `status ${tone}`.trim();
 }
 
@@ -53,29 +59,37 @@ $("#save").addEventListener("click", async () => {
   const permissionGranted = await requestApiPermission(settings.apiBaseUrl);
   const response = await sendMessage({ type: "save-settings", settings });
   if (response.error) {
-    setStatus(`保存失败：${response.error}`, "error");
+    setStatus("saveError", "error");
     return;
   }
   if (!permissionGranted) {
-    setStatus("设置已保存，但浏览器未授予 API 访问权限，请允许扩展访问该地址", "error");
+    setStatus("permissionError", "error");
     return;
   }
-  setStatus("设置已保存", "success");
+  setStatus("saved", "success");
 });
 
 $("#test").addEventListener("click", async () => {
-  setStatus("正在测试连接…");
+  setStatus("testing");
   const permissionGranted = await requestApiPermission($("#api-base-url").value.trim());
   if (!permissionGranted) {
-    setStatus("浏览器未授予 API 访问权限", "error");
+    setStatus("denied", "error");
     return;
   }
   const response = await sendMessage({ type: "test-connection", settings: formSettings() });
   if (response.error) {
-    setStatus(`连接失败：${response.error}`, "error");
+    setStatus("connectionError", "error");
     return;
   }
-  setStatus("连接成功", "success");
+  setStatus("connected", "success");
+});
+
+$("#language").value = language.locale;
+$("#language").addEventListener("change", async (event) => {
+  const locale = event.target.value;
+  await chrome.storage.local.set({ language: locale });
+  language = await loadLanguage();
+  translatePage(language);
 });
 
 load();

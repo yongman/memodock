@@ -1,3 +1,9 @@
+import { loadLanguage, translatePage } from "./i18n.js";
+
+const language = await loadLanguage();
+const { text } = language;
+translatePage(language);
+
 const $ = (selector) => document.querySelector(selector);
 
 function sendMessage(message) {
@@ -14,7 +20,7 @@ function sendMessage(message) {
 
 function setStatus(message, tone = "") {
   const element = $("#status");
-  element.textContent = message;
+  element.textContent = text(message);
   element.className = `status ${tone}`.trim();
 }
 
@@ -26,15 +32,17 @@ function options() {
   };
 }
 
-async function refreshStatus() {
+async function refreshStatus(showLastCapture = false) {
   const response = await sendMessage({ type: "get-status" });
   const queue = response.queue || { pending: 0, failed: 0 };
-  $("#queue-count").textContent = `同步队列 ${queue.pending + queue.failed}`;
-  if (response.status?.status === "failed") {
-    setStatus(`上次失败：${response.status.message}`, "error");
-  } else if (response.status?.message) {
-    setStatus(response.status.message, response.status.status === "indexed" ? "success" : "");
-  }
+  const total = (queue.pending + queue.failed).toLocaleString(language.locale);
+  $("#queue-count").textContent = `${text("queue")} ${total}`;
+  if (!showLastCapture) return;
+  const status = response.status?.status;
+  if (response.error) setStatus("requestError", "error");
+  else if (status === "failed") setStatus("failed", "error");
+  else if (status === "indexed" || status === "duplicate") setStatus(status, "success");
+  else if (status === "queued" || status === "processing") setStatus(status);
 }
 
 async function loadMetadata() {
@@ -46,44 +54,43 @@ async function loadMetadata() {
     $("#collection").append(option);
   }
   if (response.error) {
-    $("#collection").title = "无法加载集合，默认保存到 Inbox";
+    $("#collection").title = text("collectionError");
   }
 }
 
-async function capture(mode, button) {
+async function capture(mode) {
   document.querySelectorAll(".capture-button").forEach((element) => {
     element.disabled = true;
   });
-  button.textContent = "保存中…";
-  setStatus("正在抽取页面并保存…");
+  setStatus("saving");
   const response = await sendMessage({ type: "capture", mode, options: options() });
   document.querySelectorAll(".capture-button").forEach((element) => {
     element.disabled = false;
   });
 
   if (response.error || response.status === "failed") {
-    setStatus(`保存失败：${response.error || response.message || "请稍后重试"}`, "error");
+    setStatus("failed", "error");
   } else if (response.status === "duplicate") {
-    setStatus("检测到重复内容，已跳过重复提交", "success");
+    setStatus("duplicate", "success");
   } else if (response.status === "indexed") {
-    setStatus("已保存并完成索引", "success");
+    setStatus("indexed", "success");
   } else {
-    setStatus("已保存，正在索引");
+    setStatus("processing");
   }
   await refreshStatus();
 }
 
 document.querySelectorAll(".capture-button").forEach((button) => {
-  button.addEventListener("click", () => capture(button.dataset.mode, button));
+  button.addEventListener("click", () => capture(button.dataset.mode));
 });
 
 $("#retry").addEventListener("click", async () => {
-  setStatus("正在重试失败项…");
+  setStatus("retrying");
   const response = await sendMessage({ type: "retry-failed" });
   if (response?.error) {
-    setStatus(`重试失败：${response.error}`, "error");
+    setStatus("retryError", "error");
   } else {
-    setStatus("重试已启动");
+    setStatus("started");
   }
   await refreshStatus();
 });
@@ -93,4 +100,4 @@ $("#open-settings").addEventListener("click", () => {
 });
 
 loadMetadata();
-refreshStatus();
+refreshStatus(true);

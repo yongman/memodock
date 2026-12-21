@@ -1,4 +1,4 @@
-const CACHE_NAME = "memodock-shell-v1";
+const CACHE_NAME = "memodock-shell-v2";
 const SHELL_FILES = [
   "/",
   "/index.html",
@@ -7,6 +7,8 @@ const SHELL_FILES = [
   "/lib/capture.js",
   "/lib/store.js",
   "/lib/api.js",
+  "/lib/language.js",
+  "/manifest.en.webmanifest",
   "/manifest.webmanifest",
   "/icons/icon.svg"
 ];
@@ -18,7 +20,7 @@ self.addEventListener("install", (event) => {
 });
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil(self.clients.claim());
+  event.waitUntil(Promise.all([self.clients.claim(), caches.delete("memodock-shell-v1")]));
 });
 
 self.addEventListener("fetch", (event) => {

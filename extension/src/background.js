@@ -1,3 +1,4 @@
+import { loadLanguage } from "./i18n.js";
 import {
   DEFAULT_API_BASE_URL,
   getApiUrl,
@@ -308,7 +309,7 @@ async function syncEntry(entry, { force = false } = {}) {
 
   try {
     const response = await uploadEntry(syncing);
-    const serverStatus = response.processing_status || response.status || "processing";
+    const serverStatus = response.processing_status || response.item?.indexStatus || response.status || "processing";
     const finalStatus = serverStatus === "duplicate" ? "duplicate" : isSuccessStatus(serverStatus) ? "indexed" : "processing";
     await queue.remove(syncing.id);
     await rememberContentHash(syncing.payload.content_hash);
@@ -445,25 +446,31 @@ async function testConnection(settings) {
   return response.json().catch(() => ({ ok: true }));
 }
 
-function createContextMenus() {
+async function createContextMenus() {
+  const { text } = await loadLanguage();
+  chrome.action.setTitle({ title: text("saveTo") });
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({
       id: "memodock-capture-page",
-      title: "保存整页到 MemoDock",
+      title: text("pageMenu"),
       contexts: ["page", "frame", "selection", "link", "image"]
     });
     chrome.contextMenus.create({
       id: "memodock-capture-selection",
-      title: "保存选区到 MemoDock",
+      title: text("selectionMenu"),
       contexts: ["selection"]
     });
     chrome.contextMenus.create({
       id: "memodock-capture-url",
-      title: "保存当前 URL 到 MemoDock",
+      title: text("urlMenu"),
       contexts: ["page", "frame", "link"]
     });
   });
 }
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && changes.language) createContextMenus();
+});
 
 chrome.runtime.onInstalled.addListener(() => {
   createContextMenus();
@@ -516,7 +523,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         return capture(message.mode || "page", message.options || {}, message.selectionText || "");
       case "get-status":
         return {
-          status: (await extensionSettings()).lastCaptureStatus || null,
+          status: (await chrome.storage.local.get("lastCaptureStatus")).lastCaptureStatus || null,
           queue: await updateQueueSummary()
         };
       case "retry-failed":

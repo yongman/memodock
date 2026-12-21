@@ -1,3 +1,4 @@
+import { applyLanguage, locale, showMessage, t } from "./lib/language.js";
 import { buildCapture, normalizeUrl } from "./lib/capture.js";
 import { askQuestion, fetchInbox, fetchItem, searchItems, syncCapture } from "./lib/api.js";
 import { findCaptureByKey, getCapture, getCaptures, putCapture, takeShared } from "./lib/store.js";
@@ -23,6 +24,24 @@ const elements = {
 };
 
 let deferredInstallPrompt;
+let visibleItems = [];
+let visibleResults;
+let lastAnswer;
+
+const language = document.querySelector("#language");
+language.value = locale;
+applyLanguage(locale);
+language.addEventListener("change", () => {
+  try {
+    localStorage.setItem("memodock-language", language.value);
+  } catch {
+    // Keep the live preference when storage is blocked.
+  }
+  applyLanguage(language.value);
+  renderItems(visibleItems);
+  if (visibleResults) renderSearchResults(visibleResults);
+  if (lastAnswer) elements.answerPanel.textContent = formatAnswer(lastAnswer);
+});
 
 boot();
 
@@ -36,6 +55,7 @@ async function boot() {
   });
   elements.installButton.addEventListener("click", installApp);
   elements.captureForm.addEventListener("submit", handleCaptureSubmit);
+  elements.captureFiles.addEventListener("change", showFileNames);
   elements.refreshButton.addEventListener("click", refreshInbox);
   elements.searchForm.addEventListener("submit", handleSearch);
   elements.askForm.addEventListener("submit", handleQuestion);
@@ -59,6 +79,10 @@ async function installApp() {
   elements.installButton.hidden = true;
 }
 
+function showFileNames() {
+  document.querySelector("#selected-files").textContent = Array.from(elements.captureFiles.files, file => file.name).join(", ");
+}
+
 async function importSharedCaptures() {
   const shared = await takeShared();
   if (!shared.length) return;
@@ -72,15 +96,17 @@ async function importSharedCaptures() {
     transfer.items.add(blob);
     elements.captureFiles.files = transfer.files;
   }
-  elements.captureMessage.textContent = `已接收分享内容${shared.length > 1 ? `（${shared.length} 条）` : ""}，点击保存到 Inbox`;
+  showFileNames();
+  showMessage(elements.captureMessage, "Shares received: {count}. Save to Inbox to keep this draft.", shared.length);
   elements.captureForm.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
 async function handleCaptureSubmit(event) {
   event.preventDefault();
   const files = [...elements.captureFiles.files];
+  const hasContent = elements.captureBody.value.trim() || elements.captureUrl.value.trim();
   const capture = buildCapture({
-    title: elements.captureTitle.value,
+    title: elements.captureTitle.value.trim() || (hasContent ? "" : t("Untitled item")),
     body: elements.captureBody.value,
     sourceUrl: elements.captureUrl.value,
     files,
@@ -88,31 +114,32 @@ async function handleCaptureSubmit(event) {
   });
   const existing = await findCaptureByKey(capture.idempotencyKey);
   if (existing) {
-    elements.captureMessage.textContent = "这条内容已经在 Inbox 中，已避免重复保存";
+    showMessage(elements.captureMessage, "Already in Inbox. Duplicate skipped.");
     await refreshInbox();
     return;
   }
   await putCapture(capture);
   elements.captureForm.reset();
-  elements.captureMessage.textContent = "已保存到本机队列，正在同步";
+  showFileNames();
+  showMessage(elements.captureMessage, "Saved on this device. Syncing…");
   await syncPendingCaptures();
   await refreshInbox();
 }
 
 async function syncPendingCaptures() {
   if (!navigator.onLine) {
-    setSyncStatus("离线，内容保存在本机");
+    showMessage(elements.syncIndicator, "Offline. Saved on this device.");
     await updateQueueCount();
     return;
   }
   const captures = await getCaptures();
   const pending = captures.filter((capture) => capture.status === "pending" || capture.status === "failed");
   if (!pending.length) {
-    setSyncStatus("已同步");
+    showMessage(elements.syncIndicator, "Synced");
     await updateQueueCount();
     return;
   }
-  setSyncStatus(`同步中 · ${pending.length} 条`);
+  showMessage(elements.syncIndicator, "Syncing · {count}", pending.length);
   for (const capture of pending) {
     await putCapture({ ...capture, status: "syncing", lastError: "" });
     try {
@@ -128,12 +155,12 @@ async function syncPendingCaptures() {
         ...capture,
         status: "failed",
         retryCount: (capture.retryCount || 0) + 1,
-        lastError: error.message || "同步失败"
+        lastError: error.message || "Sync failed"
       });
     }
   }
   const remaining = (await getCaptures()).filter((capture) => capture.status === "pending" || capture.status === "failed");
-  setSyncStatus(remaining.length ? `${remaining.length} 条待同步` : "已同步");
+  showMessage(elements.syncIndicator, remaining.length ? "Pending sync: {count}" : "Synced", remaining.length);
   await updateQueueCount();
 }
 
@@ -147,6 +174,7 @@ async function refreshInbox() {
     // Local captures keep the Inbox usable while the API is unavailable.
   }
   const items = mergeItems(serverItems, localCaptures);
+  visibleItems = items;
   renderItems(items);
   await updateQueueCount();
 }
@@ -170,7 +198,10 @@ function mergeItems(serverItems, localCaptures) {
 function renderItems(items) {
   elements.inboxList.replaceChildren();
   if (!items.length) {
-    elements.inboxList.innerHTML = '<div class="empty-state">还没有内容。可以从 Android 分享菜单发送一条内容，或在上方快速记录。</div>';
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    empty.textContent = t("No items yet. Share from Android or capture a note above.");
+    elements.inboxList.append(empty);
     return;
   }
   for (const item of items) {
@@ -182,10 +213,11 @@ function renderItems(items) {
     const status = template.querySelector(".item-status");
     const source = template.querySelector(".item-source");
     const retry = template.querySelector(".retry-button");
-    title.textContent = item.title || "未命名记录";
-    body.textContent = item.body || item.content || "（无正文）";
+    title.textContent = item.title || t("Untitled item");
+    body.textContent = item.body || item.content || t("(No body text)");
     meta.textContent = formatDate(item.created_at);
-    status.textContent = statusLabel(item.sync_status || item.status);
+    status.textContent = t(statusLabel(item.sync_status || item.status));
+    retry.textContent = t("Retry sync");
     if (item.source_url || item.sourceUrl) {
       source.href = item.source_url || item.sourceUrl;
       source.textContent = item.source_url || item.sourceUrl;
@@ -195,7 +227,7 @@ function renderItems(items) {
     const localCapture = item.localCapture;
     if (localCapture?.status === "failed") {
       retry.hidden = false;
-      retry.title = localCapture.lastError;
+      retry.title = t("Sync failed");
       retry.addEventListener("click", async () => {
         await putCapture({ ...localCapture, status: "pending" });
         await syncPendingCaptures();
@@ -217,7 +249,8 @@ async function handleSearch(event) {
   event.preventDefault();
   const query = elements.searchInput.value.trim();
   if (!query) return;
-  elements.searchResults.textContent = "搜索中…";
+  visibleResults = undefined;
+  showMessage(elements.searchResults, "Searching…");
   try {
     const response = await searchItems(query);
     const results = asItems(response);
@@ -229,15 +262,17 @@ async function handleSearch(event) {
 }
 
 function renderSearchResults(results) {
+  visibleResults = results;
+  delete elements.searchResults.dataset.text;
   elements.searchResults.replaceChildren();
   if (!results.length) {
-    elements.searchResults.textContent = "没有找到匹配内容";
+    showMessage(elements.searchResults, "No matches found");
     return;
   }
   for (const result of results.slice(0, 20)) {
     const button = document.createElement("button");
     button.className = "text-button";
-    button.textContent = result.title || "未命名记录";
+    button.textContent = result.title || t("Untitled item");
     button.addEventListener("click", () => {
       const id = result.id || result.serverId;
       if (id) {
@@ -253,19 +288,22 @@ async function handleQuestion(event) {
   event.preventDefault();
   const question = elements.questionInput.value.trim();
   if (!question) return;
-  elements.answerPanel.textContent = "思考中…";
+  lastAnswer = null;
+  showMessage(elements.answerPanel, "Thinking…");
   try {
     const response = await askQuestion(question);
+    lastAnswer = response;
+    delete elements.answerPanel.dataset.text;
     elements.answerPanel.textContent = formatAnswer(response);
   } catch {
-    elements.answerPanel.textContent = "当前无法连接 AI 服务。你的内容仍已保存在 Inbox，配置 API 后可以再次提问。";
+    showMessage(elements.answerPanel, "AI unavailable. Your items are in the Inbox. Configure the API and try again.");
   }
 }
 
 function formatAnswer(response) {
-  const answer = response.answer || response.content || response.message || "没有生成回答";
+  const answer = response.answer || response.content || response.message || t("No answer generated");
   const citations = response.citations || [];
-  const citationText = citations.length ? `\n\n引用\n${citations.map((citation, index) => `[${index + 1}] ${citation.title || "来源"}${citation.url ? ` · ${citation.url}` : ""}`).join("\n")}` : "";
+  const citationText = citations.length ? `\n\n${t("Citations")}\n${citations.map((citation, index) => `[${index + 1}] ${citation.title || t("Source")}${citation.url ? ` · ${citation.url}` : ""}`).join("\n")}` : "";
   return `${answer}${citationText}`;
 }
 
@@ -285,7 +323,7 @@ async function openDeepLink() {
     elements.captureTitle.value = local.title;
     elements.captureBody.value = local.body;
     elements.captureUrl.value = local.sourceUrl;
-    elements.captureMessage.textContent = local.lastError || statusLabel(local.status);
+    showMessage(elements.captureMessage, statusLabel(local.status));
     elements.captureForm.scrollIntoView({ behavior: "smooth", block: "start" });
     return;
   }
@@ -294,35 +332,31 @@ async function openDeepLink() {
     elements.captureTitle.value = item.title || "";
     elements.captureBody.value = item.body || item.content || "";
     elements.captureUrl.value = item.source_url || item.sourceUrl || "";
-    elements.captureMessage.textContent = "已打开笔记";
+    showMessage(elements.captureMessage, "Note opened");
     elements.captureForm.scrollIntoView({ behavior: "smooth", block: "start" });
   } catch {
-    elements.captureMessage.textContent = "找不到这条笔记，可能已被删除或尚未同步";
+    showMessage(elements.captureMessage, "Note unavailable. It may have been deleted or still be waiting to sync.");
   }
 }
 
 function statusLabel(status) {
   return {
-    pending: "待同步",
-    syncing: "同步中",
-    failed: "同步失败",
-    synced: "已同步",
-    indexed: "已索引"
+    pending: "Pending",
+    syncing: "Syncing",
+    failed: "Sync failed",
+    synced: "Synced",
+    indexed: "Indexed"
   }[status] || "Inbox";
 }
 
 function formatDate(value) {
   if (!value) return "";
-  return new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
+  return new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
 }
 
 async function updateQueueCount() {
   const count = (await getCaptures()).filter((capture) => capture.status !== "synced").length;
-  elements.queueCount.textContent = `${count} 条待同步`;
-}
-
-function setSyncStatus(text) {
-  elements.syncIndicator.textContent = text;
+  showMessage(elements.queueCount, "Pending sync: {count}", count);
 }
 
 window.addEventListener("popstate", openDeepLink);
