@@ -43,6 +43,11 @@ export async function currentUser(request: FastifyRequest): Promise<CurrentUser 
     if (result.rows[0]) return { ...result.rows[0], authMethod: 'session', scopes: ['*'] };
   }
 
+  const user = await bearerUser(request);
+  return user?.scopes.includes('mcp') ? null : user;
+}
+
+export async function bearerUser(request: FastifyRequest): Promise<CurrentUser | null> {
   const authorization = request.headers.authorization;
   if (!authorization?.startsWith('Bearer ')) return null;
   const rawToken = authorization.slice('Bearer '.length).trim();

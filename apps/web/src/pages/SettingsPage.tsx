@@ -32,6 +32,7 @@ export function SettingsPage({
   });
   const [apiTokens, setApiTokens] = useState<Array<{ id: string; name: string; tokenPrefix: string; scopes: string[] }>>([]);
   const [tokenName, setTokenName] = useState('');
+  const [tokenType, setTokenType] = useState('api');
   const [newToken, setNewToken] = useState('');
   const [importFile, setImportFile] = useState<File | null>(null);
 
@@ -96,7 +97,7 @@ export function SettingsPage({
         method: 'POST',
         body: JSON.stringify({
           name: tokenName.trim(),
-          scopes: ['items:read', 'items:write', 'search:read', 'sync:read', 'sync:write']
+          scopes: tokenType === 'mcp' ? ['mcp'] : ['items:read', 'items:write', 'search:read', 'sync:read', 'sync:write']
         })
       });
       setApiTokens((current) => [data.apiToken, ...current]);
@@ -311,9 +312,14 @@ export function SettingsPage({
       {tab === 'tokens' && (
         <section className="surface-card">
           <div className="section-label">开放 API Token</div>
-          <p className="muted small-copy">用于浏览器插件、快捷指令或个人脚本通过 Bearer Token 访问 `/api/v1/items`、`/api/v1/search` 和同步接口。完整 Token 仅在创建时展示一次。</p>
+          <p className="muted small-copy">完整 Token 仅在创建时展示一次。撤销后立即失效。</p>
           <form className="inline-create" onSubmit={createToken}>
-            <input value={tokenName} onChange={(event) => setTokenName(event.target.value)} placeholder="Token 名称，例如「Chrome 剪藏插件」" />
+            <select aria-label="Token 用途" value={tokenType} onChange={event => setTokenType(event.target.value)}>
+              <option value="api">开放 API · 剪藏、检索与同步</option>
+              <option value="mcp">MCP · 笔记与 Agent 记忆</option>
+            </select>
+            {tokenType === 'mcp' && <span className="muted small-copy">允许 Agent 读取、新建、修改和删除本账号的笔记与记忆。</span>}
+            <input aria-label="Token 名称" required maxLength={80} value={tokenName} onChange={(event) => setTokenName(event.target.value)} placeholder="Token 名称" />
             <button className="primary-button" type="submit">创建 Token</button>
           </form>
 
@@ -323,9 +329,13 @@ export function SettingsPage({
               <button
                 type="button"
                 className="ghost-xs"
-                onClick={() => {
-                  void navigator.clipboard?.writeText(newToken).catch(() => undefined);
-                  onStatus('Token 已复制到剪贴板');
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(newToken);
+                    onStatus('Token 已复制到剪贴板');
+                  } catch {
+                    onStatus('请选中完整 Token 手动复制');
+                  }
                 }}
               >
                 <Icon name="copy" size={13} />
@@ -342,15 +352,20 @@ export function SettingsPage({
                 <div className="token-row" key={token.id}>
                   <div>
                     <strong>{token.name}</strong>
-                    <small className="mono-small">{token.tokenPrefix}…</small>
+                    <small className="mono-small">{token.scopes.includes('mcp') ? 'MCP' : 'API'} · {token.tokenPrefix}…</small>
                   </div>
                   <button
                     type="button"
                     className="danger-button btn-sm"
                     onClick={async () => {
-                      await request(`/api/v1/settings/api-tokens/${token.id}`, { method: 'DELETE' });
-                      setApiTokens((current) => current.filter((item) => item.id !== token.id));
-                      onStatus('Token 已撤销');
+                      try {
+                        await request(`/api/v1/settings/api-tokens/${token.id}`, { method: 'DELETE' });
+                        setApiTokens((current) => current.filter((item) => item.id !== token.id));
+                        if (newToken.startsWith(token.tokenPrefix)) setNewToken('');
+                        onStatus('Token 已撤销');
+                      } catch {
+                        onStatus('Token 撤销失败，请重试');
+                      }
                     }}
                   >
                     撤销

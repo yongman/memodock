@@ -4,6 +4,8 @@ import cors from '@fastify/cors';
 import multipart from '@fastify/multipart';
 import { config } from './config.js';
 import { registerRoutes } from './routes.js';
+import { registerMemoryRoutes } from './memories.js';
+import { registerMcp } from './mcp.js';
 import { sendError } from './errors.js';
 import { pool } from './db.js';
 
@@ -14,6 +16,8 @@ export async function buildApp() {
   await app.register(multipart, { limits: { fileSize: 25 * 1024 * 1024, files: 1 } });
   app.setErrorHandler((error, request, reply) => sendError(reply, request, error));
   await registerRoutes(app);
+  registerMemoryRoutes(app);
+  registerMcp(app);
   return app;
 }
 

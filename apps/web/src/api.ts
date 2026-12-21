@@ -16,7 +16,7 @@ let csrfToken = '';
 export async function request(path: string, options: RequestInit = {}) {
   const isForm = options.body instanceof FormData;
   const headers = new Headers(options.headers);
-  if (!isForm && !headers.has('content-type')) headers.set('content-type', 'application/json');
+  if (options.body != null && !isForm && !headers.has('content-type')) headers.set('content-type', 'application/json');
   if (options.method && !['GET', 'HEAD', 'OPTIONS'].includes(options.method.toUpperCase()) && csrfToken) {
     headers.set('x-csrf-token', csrfToken);
   }

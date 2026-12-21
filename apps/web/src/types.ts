@@ -192,6 +192,7 @@ export type View =
   | 'templates'
   | 'search'
   | 'ai'
+  | 'memories'
   | 'settings';
 
 export type ThemeMode = 'light' | 'dark' | 'system';

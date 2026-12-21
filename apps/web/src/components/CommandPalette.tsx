@@ -26,6 +26,7 @@ const NAV_COMMANDS: Array<{ view: View; label: string; subtitle: string; icon: I
   { view: 'review', label: '复习队列', subtitle: '回看收藏与高亮片段', icon: 'review', keywords: 'review 复习 回顾' },
   { view: 'search', label: '全局混合搜索', subtitle: '全文 + 向量语义检索', icon: 'search', keywords: 'search 搜索 查找' },
   { view: 'ai', label: 'AI 知识问答', subtitle: '基于个人知识库证据的带引用回答', icon: 'ai', keywords: 'ai ask 问答 对话' },
+  { view: 'memories', label: 'Agent 记忆', subtitle: '搜索和管理 Agent 记忆', icon: 'message', keywords: 'agent memory mcp 记忆' },
   { view: 'evaluations', label: 'AI 评测', subtitle: '个人问题集与 Recall/引用指标', icon: 'eval', keywords: 'evaluations 评测' },
   { view: 'templates', label: '站点模板', subtitle: '网页来源元数据抽取规则', icon: 'template', keywords: 'templates 站点 模板' },
   { view: 'settings', label: '设置', subtitle: 'AI 模型、隐私范围、Token 与备份', icon: 'settings', keywords: 'settings 设置 隐私 导出' }
