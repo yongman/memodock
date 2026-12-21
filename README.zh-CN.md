@@ -41,6 +41,7 @@ docker compose up -d --build --wait --wait-timeout 180
 | `POSTGRES_PASSWORD`、`DATABASE_URL` | Compose 使用随机生成的密码连接内部数据库。生成的 `DATABASE_URL` 用于宿主机开发。 |
 | `S3_ACCESS_KEY_ID`、`S3_SECRET_ACCESS_KEY`、`S3_BUCKET` | Compose 初始化私有 MinIO 存储桶。应用目前将附件存入 PostgreSQL，单个文件最大 25 MiB。 |
 | `AI_PROVIDER`、`AI_BASE_URL`、`AI_MODEL`、`AI_API_KEY` | 服务端默认配置。`none` 使用本地证据模式。OpenAI 兼容接口、Anthropic、Ollama 的配置见[模型说明](deploy/README.md#model-modes)。内网 Ollama 主机名或 IP 需逐一列入 `OLLAMA_ALLOWED_HOSTS`。 |
+| `AI_REQUEST_TIMEOUT_SECONDS` | 单次模型请求的超时时间，包含读取响应体。取值为 1–600 的整数，单位为秒，默认 30。Ollama 冷启动较慢时可设为 `600`。 |
 | `PROVIDER_ENCRYPTION_KEY`、`API_TOKEN_SECRET` | 妥善保留脚本生成的服务端密钥。前者用 64 个十六进制字符表示，用于加密账号的模型密钥，后者用于校验 API Token。 |
 
 在「设置 → 外观与 AI 模型」中选择服务商，账号选择优先于服务端默认值。在「隐私处理范围」中开启本地优先后，问答、评测和向量索引都在自建的知迹服务器上处理。允许云端处理且关闭本地优先时，默认的 `standard_only` 只允许向模型服务商发送标准条目，`all` 还允许发送敏感条目。两种策略都会排除 `local_only` 条目。所有条目仍会同步到自建服务器。

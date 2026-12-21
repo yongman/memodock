@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { Agent } from 'undici';
 import { config } from './config.js';
 import { pool } from './db.js';
 import { AppError } from './errors.js';
@@ -63,13 +64,24 @@ function providerBaseUrl(setting: ProviderConfig) {
   return 'http://localhost:11434';
 }
 
-async function providerEndpoint(setting: ProviderConfig, path: string) {
+// Keep Node's header and body idle timers from cutting short slow model responses.
+const requestTimeoutMs = config.AI_REQUEST_TIMEOUT_SECONDS * 1_000;
+const providerDispatcher = new Agent({ headersTimeout: requestTimeoutMs, bodyTimeout: requestTimeoutMs });
+
+async function postToProvider(setting: ProviderConfig, path: string, headers: Record<string, string>, payload: object) {
   const provider = setting.provider === 'custom' ? 'openai-compatible' : setting.provider;
   const baseUrl = providerBaseUrl(setting);
   await assertProviderUrlSafe(baseUrl, provider, {
     allowedPrivateHosts: setting.provider === 'ollama' ? allowedOllamaHosts() : []
   });
-  return `${baseUrl}${path}`;
+  const options = {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+    dispatcher: providerDispatcher,
+    signal: AbortSignal.timeout(requestTimeoutMs)
+  };
+  return fetch(`${baseUrl}${path}`, options);
 }
 
 class NoneProvider implements UnifiedProvider {
@@ -94,11 +106,8 @@ class OpenAiCompatibleProvider implements UnifiedProvider {
   async chat(messages: ChatMessage[], model: string) {
     const headers: Record<string, string> = { 'content-type': 'application/json' };
     if (this.setting.apiKey) headers.authorization = `Bearer ${this.setting.apiKey}`;
-    const response = await fetch(await providerEndpoint(this.setting, '/v1/chat/completions'), {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ model, messages, temperature: 0.1, max_tokens: 1_200 }),
-      signal: AbortSignal.timeout(30_000)
+    const response = await postToProvider(this.setting, '/v1/chat/completions', headers, {
+      model, messages, temperature: 0.1, max_tokens: 1_200
     });
     if (!response.ok) throw new AppError('provider_error', `AI provider returned ${response.status}`, 502);
     const payload = await response.json() as { choices?: Array<{ message?: { content?: string } }> };
@@ -108,12 +117,7 @@ class OpenAiCompatibleProvider implements UnifiedProvider {
   async embed(input: string, model: string, version: string) {
     const headers: Record<string, string> = { 'content-type': 'application/json' };
     if (this.setting.apiKey) headers.authorization = `Bearer ${this.setting.apiKey}`;
-    const response = await fetch(await providerEndpoint(this.setting, '/v1/embeddings'), {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ model, input }),
-      signal: AbortSignal.timeout(30_000)
-    });
+    const response = await postToProvider(this.setting, '/v1/embeddings', headers, { model, input });
     if (!response.ok) throw new AppError('provider_error', `Embedding provider returned ${response.status}`, 502);
     const payload = await response.json() as { data?: Array<{ embedding?: number[] }> };
     const vector = payload.data?.[0]?.embedding;
@@ -158,16 +162,11 @@ class AnthropicProvider implements UnifiedProvider {
   async chat(messages: ChatMessage[], model: string) {
     const system = messages.find((message) => message.role === 'system')?.content;
     const conversation = messages.filter((message) => message.role !== 'system');
-    const response = await fetch(await providerEndpoint(this.setting, '/v1/messages'), {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-api-key': this.setting.apiKey ?? '',
-        'anthropic-version': '2023-06-01'
-      },
-      body: JSON.stringify({ model, max_tokens: 1_200, system, messages: conversation }),
-      signal: AbortSignal.timeout(30_000)
-    });
+    const response = await postToProvider(this.setting, '/v1/messages', {
+      'content-type': 'application/json',
+      'x-api-key': this.setting.apiKey ?? '',
+      'anthropic-version': '2023-06-01'
+    }, { model, max_tokens: 1_200, system, messages: conversation });
     if (!response.ok) throw new AppError('provider_error', `AI provider returned ${response.status}`, 502);
     const payload = await response.json() as { content?: Array<{ text?: string }> };
     return payload.content?.map((part) => part.text ?? '').join('').trim() || null;

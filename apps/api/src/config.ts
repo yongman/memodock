@@ -11,6 +11,8 @@ export const envSchema = z.object({
   AI_BASE_URL: z.string().url().or(z.literal('')).default(''),
   AI_MODEL: z.string().default(''),
   AI_API_KEY: z.string().default(''),
+  AI_REQUEST_TIMEOUT_SECONDS: z.string().regex(/^[0-9]+$/)
+    .pipe(z.coerce.number<string>().int().min(1).max(600)).default(30),
   PROVIDER_ENCRYPTION_KEY: z.string().regex(/^[0-9a-fA-F]{64}$/).or(z.literal('')).default(''),
   OLLAMA_ALLOWED_HOSTS: z.string().default(''),
   SESSION_COOKIE_NAME: z.string().min(1).default('memodock_session'),
