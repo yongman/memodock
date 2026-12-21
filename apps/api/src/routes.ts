@@ -2721,7 +2721,7 @@ export async function registerRoutes(app: FastifyInstance) {
       content = typeof body.content === 'string' ? body.content : JSON.stringify(body.items ?? body);
     }
 
-    let imported: Array<{ title?: string; body: string; type?: string; contentFormat?: string; sourceUrl?: string; privacyClass?: PrivacyClass }> = [];
+    let imported: Array<{ title?: string; body: string; type?: string; contentFormat?: string; sourceUrl?: string | null; privacyClass?: PrivacyClass }> = [];
     if (format === 'zip') {
       const bytes = binaryContent ?? Buffer.from(content, 'base64');
       const files = unzipSync(bytes);
@@ -2748,7 +2748,7 @@ export async function registerRoutes(app: FastifyInstance) {
           body: raw.body ?? '',
           type: raw.type ?? 'note',
           contentFormat: raw.contentFormat ?? (format === 'markdown' ? 'markdown' : 'plain'),
-          sourceUrl: raw.sourceUrl,
+          sourceUrl: raw.sourceUrl ?? undefined,
           privacyClass: raw.privacyClass
         });
         const policy = await getPrivacyPolicy(user.id);
