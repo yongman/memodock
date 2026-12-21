@@ -6,14 +6,18 @@ import { z } from 'zod';
 import { bearerUser } from './auth.js';
 import { config } from './config.js';
 import { AppError } from './errors.js';
-import { createItem, deleteItem, findItems, itemSchema, requireItem, updateItem } from './items.js';
+import { createItem, deleteItem, findItems, itemSchema, noteBodyLimit, requireItem, updateItem } from './items.js';
 import {
   deleteMemory, getMemory, idInput, memoryInput, saveMemory, searchInput, searchMemories, updateMemory
 } from './memories.js';
 
+// A JSON Unicode escape can use six bytes per UTF-16 code unit. Reserve room for the RPC envelope.
+const requestByteLimit = 6 * noteBodyLimit + 64 * 1024;
 const noteInput = z.strictObject({
   title: z.string().trim().max(240).regex(/^[^\0]*$/).optional(),
-  body: z.string().min(1).max(1_000_000).regex(/^[^\0]+$/).refine(value => !!value.trim(), 'Body cannot be blank'),
+  body: z.string().min(1).max(noteBodyLimit, `Body must be at most ${noteBodyLimit} UTF-16 code units`)
+    .regex(/^[^\0]+$/).refine(value => !!value.trim(), 'Body cannot be blank')
+    .describe(`Note text, up to ${noteBodyLimit} UTF-16 code units`),
   contentFormat: z.enum(['plain', 'markdown', 'code']).optional()
 });
 const notePatch = noteInput.partial().extend(idInput.shape).refine(
@@ -85,7 +89,13 @@ export function registerMcp(app: FastifyInstance) {
   const origins = [new URL(config.WEB_ORIGIN).origin, new URL(config.PUBLIC_APP_ORIGIN).origin];
   app.route({
     method: ['GET', 'POST', 'DELETE'], url: '/api/v1/mcp',
+    bodyLimit: requestByteLimit,
     errorHandler(error, _request, reply) {
+      if (error.code === 'FST_ERR_CTP_BODY_TOO_LARGE') {
+        return reply.code(413).send({
+          jsonrpc: '2.0', id: null, error: { code: -32600, message: `MCP request exceeds ${requestByteLimit} bytes` }
+        });
+      }
       if (error.code === 'FST_ERR_CTP_INVALID_JSON_BODY' || error.code === 'FST_ERR_CTP_EMPTY_JSON_BODY') {
         return reply.code(400).send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
       }

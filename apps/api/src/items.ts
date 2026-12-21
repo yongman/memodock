@@ -7,18 +7,19 @@ import { contentHash as mediaContentHash } from './media.js';
 import { getPrivacyPolicy, normalizePrivacyClass, type PrivacyClass, type PrivacyPolicy } from './privacy.js';
 import { createEmbeddingForProvider } from './providers.js';
 
-export const itemSchema = z.object({
-  title: z.string().trim().max(240).default(''),
-  body: z.string().max(1_000_000),
-  type: z.enum(['note', 'link', 'clip', 'image', 'file']).default('note'),
-  contentFormat: z.enum(['plain', 'markdown', 'code']).default('plain'),
+export const noteBodyLimit = 1_000_000;
+const itemFields = z.object({
+  title: z.string().trim().max(240),
+  body: z.string().max(noteBodyLimit),
+  type: z.enum(['note', 'link', 'clip', 'image', 'file']),
+  contentFormat: z.enum(['plain', 'markdown', 'code']),
   sourceUrl: z.string().url().max(2_048).optional(),
   privacyClass: z.enum(['standard', 'sensitive', 'local_only']).optional(),
   sourceTitle: z.string().trim().max(500).optional(),
   sourceAuthor: z.string().trim().max(500).optional(),
   sourcePublishedAt: z.string().datetime().optional(),
-  sourceMetadata: z.record(z.string(), z.string()).default({}),
-  captureMethod: z.string().trim().min(1).max(80).default('web'),
+  sourceMetadata: z.record(z.string(), z.string()),
+  captureMethod: z.string().trim().min(1).max(80),
   capture: z.object({
     author: z.string().optional(),
     published_at: z.string().nullish(),
@@ -35,7 +36,16 @@ export const itemSchema = z.object({
   idempotencyKey: z.string().trim().min(8).max(200).optional()
 });
 
-export const itemPatchSchema = itemSchema.partial().extend({
+// Creation defaults would overwrite omitted fields when parsing partial updates.
+export const itemSchema = itemFields.extend({
+  title: itemFields.shape.title.default(''),
+  type: itemFields.shape.type.default('note'),
+  contentFormat: itemFields.shape.contentFormat.default('plain'),
+  sourceMetadata: itemFields.shape.sourceMetadata.default({}),
+  captureMethod: itemFields.shape.captureMethod.default('web')
+});
+
+export const itemPatchSchema = itemFields.partial().extend({
   status: z.enum(['inbox', 'archived']).optional(),
   isFavorite: z.boolean().optional()
 });
@@ -319,8 +329,30 @@ export async function createItem(ownerId: string, input: z.infer<typeof itemSche
   }
 }
 
-export async function updateItem(ownerId: string, itemId: string, input: z.infer<typeof itemPatchSchema>, expectedType?: 'note') {
-  const current = await requireItem(ownerId, itemId, expectedType);
+type ItemPatch = z.infer<typeof itemPatchSchema>;
+
+export async function updateItem(ownerId: string, itemId: string, input: ItemPatch, expectedType?: 'note') {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const result = await tryUpdateItem(ownerId, itemId, input, expectedType);
+    if (result) return result;
+  }
+  throw new AppError('item_conflict', 'This item changed during the update. Reload it and retry.', 409);
+}
+
+async function tryUpdateItem(ownerId: string, itemId: string, input: ItemPatch, expectedType?: 'note') {
+  // Use the PostgreSQL row version to detect intervening edits without holding a lock during embedding.
+  const snapshot = await pool.query(
+    `SELECT xmin::text AS version, title, body, content_format AS "contentFormat",
+            source_url AS "sourceUrl", privacy_class AS "privacyClass", source_title AS "sourceTitle",
+            source_author AS "sourceAuthor", source_published_at AS "sourcePublishedAt",
+            source_metadata AS "sourceMetadata", capture_method AS "captureMethod",
+            status, is_favorite AS "isFavorite"
+     FROM knowledge_items WHERE id = $1 AND owner_id = $2 AND deleted_at IS NULL
+       AND ($3::text IS NULL OR type = $3)`,
+    [itemId, ownerId, expectedType]
+  );
+  const current = snapshot.rows[0];
+  if (!current) throw new AppError('item_not_found', 'Content was not found', 404);
   const nextTitle = input.title ?? current.title;
   const nextBody = input.body ?? current.body;
   const nextFormat = input.contentFormat ?? current.contentFormat;
@@ -333,10 +365,10 @@ export async function updateItem(ownerId: string, itemId: string, input: z.infer
   const nextCaptureMethod = input.captureMethod ?? current.captureMethod ?? 'web';
   const source = normalizedSource(nextSourceUrl ?? undefined);
   const changedContent = nextTitle !== current.title || nextBody !== current.body || nextFormat !== current.contentFormat;
+  const embedding = await embeddingForItem(ownerId, nextTitle, nextBody, nextPrivacyClass);
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const embedding = await embeddingForItem(ownerId, nextTitle, nextBody, nextPrivacyClass);
     const result = await client.query(
       `UPDATE knowledge_items
        SET title = $1, body = $2, content_format = $3, source_url = $4, normalized_url = $5,
@@ -346,7 +378,7 @@ export async function updateItem(ownerId: string, itemId: string, input: z.infer
            embedding_model = $14, embedding_version = $15, embedding_dimensions = $16,
            privacy_class = $17, status = $18, is_favorite = $19,
            index_status = 'indexed', index_error = NULL
-       WHERE id = $20 AND owner_id = $21 AND deleted_at IS NULL
+       WHERE id = $20 AND owner_id = $21 AND deleted_at IS NULL AND xmin = $22::xid
        RETURNING id, title, body, type, content_format AS "contentFormat",
                  source_url AS "sourceUrl", source_domain AS "sourceDomain",
                  source_title AS "sourceTitle", source_author AS "sourceAuthor",
@@ -362,10 +394,13 @@ export async function updateItem(ownerId: string, itemId: string, input: z.infer
         nextCaptureMethod, contentHash(nextTitle, nextBody, nextSourceUrl ?? undefined),
         embedding.vector, embedding.model, embedding.version, embedding.dimensions,
         nextPrivacyClass, input.status ?? current.status, input.isFavorite ?? current.isFavorite,
-        itemId, ownerId
+        itemId, ownerId, current.version
       ]
     );
-    if (!result.rows[0]) throw new AppError('item_not_found', 'Content was not found', 404);
+    if (!result.rows[0]) {
+      await client.query('ROLLBACK');
+      return null;
+    }
     if (changedContent) {
       const latest = await client.query<{ revisionNumber: number }>(
         `SELECT COALESCE(MAX(revision_number), 0) + 1 AS "revisionNumber"

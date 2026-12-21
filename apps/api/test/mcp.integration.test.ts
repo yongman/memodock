@@ -5,6 +5,8 @@ import test from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { pool } from '../src/db.js';
+import { vectorLiteral } from '../src/embedding.js';
+import { contentHash } from '../src/items.js';
 import { buildApp } from '../src/server.js';
 
 const enabled = process.env.MEMODOCK_INTEGRATION_TESTS === '1';
@@ -64,6 +66,10 @@ test('Streamable HTTP MCP tools enforce account, storage and token boundaries', 
       return { id: result.json().apiToken.id, authorization: `Bearer ${result.json().token}` };
     }
     const token = await issue(['mcp']);
+    return { session, issue, token, ...await connect(token), userId: registration.json().user.id };
+  }
+
+  async function connect(token: { authorization: string }) {
     const client = new Client({ name: 'test', version: '1.0' });
     clients.push(client);
     await client.connect(new StreamableHTTPClientTransport(url, {
@@ -78,8 +84,9 @@ test('Streamable HTTP MCP tools enforce account, storage and token boundaries', 
     async function denied(name: string, args: Record<string, unknown>) {
       const result = await client.callTool({ name, arguments: args });
       assert.equal(result.isError, true, name);
+      return (result.content as { text: string }[])[0].text;
     }
-    return { session, issue, token, client, call, denied, userId: registration.json().user.id };
+    return { client, call, denied };
   }
 
   const alice = await account();
@@ -90,6 +97,74 @@ test('Streamable HTTP MCP tools enforce account, storage and token boundaries', 
     'search_memories', 'search_notes', 'update_memory', 'update_note'
   ]);
   for (const tool of tools) assert.equal(tool.inputSchema.type, 'object');
+  await t.test('concurrent note patches preserve both edits and derived data', async () => {
+    const other = await connect(await alice.issue(['mcp']));
+    const { id } = await alice.call('create_note', { title: 'old title', body: 'old body', contentFormat: 'markdown' });
+    try {
+      await Promise.all([
+        alice.call('update_note', { id, title: 'new title' }),
+        other.call('update_note', { id, body: 'new body' })
+      ]);
+      const current = await alice.call('get_note', { id });
+      assert.equal(current.title, 'new title');
+      assert.equal(current.body, 'new body');
+      const revisions = await pool.query(
+        'SELECT title, body FROM item_revisions WHERE item_id = $1 ORDER BY revision_number', [id]
+      );
+      assert.equal(revisions.rowCount, 3);
+      assert.deepEqual(revisions.rows[2], { title: current.title, body: current.body });
+      const stored = await pool.query(
+        `SELECT content_hash, embedding = $2::vector AS matches FROM knowledge_items WHERE id = $1`,
+        [id, vectorLiteral(`${current.title}\n${current.body}`)]
+      );
+      assert.equal(stored.rows[0].content_hash, contentHash(current.title, current.body));
+      assert.equal(stored.rows[0].matches, true);
+      const events = await pool.query(
+        `SELECT payload FROM sync_events WHERE entity_id = $1 AND operation = 'update'`, [id]
+      );
+      assert.equal(events.rowCount, 2);
+      assert.ok(events.rows.some(({ payload }) => payload.title === current.title && payload.body === current.body));
+      const patch = await app.inject({
+        method: 'PATCH', url: `/api/v1/items/${id}`, headers: alice.session, payload: { body: 'REST edit' }
+      });
+      assert.equal(patch.statusCode, 200);
+      assert.equal(patch.json().item.title, current.title);
+      assert.equal(patch.json().item.contentFormat, 'markdown');
+      assert.equal(patch.json().item.captureMethod, 'mcp');
+    } finally {
+      await alice.call('delete_note', { id });
+    }
+  });
+
+  await t.test('multibyte notes round trip at the declared create and update limits', async () => {
+    const body = '中文笔记内容。'.repeat(50_000);
+    const full = body.padEnd(1_000_000, '文');
+    for (const name of ['create_note', 'update_note']) {
+      const schema = tools.find(tool => tool.name === name)!.inputSchema;
+      assert.equal((schema.properties?.body as { maxLength: number }).maxLength, full.length);
+    }
+    const { id } = await alice.call('create_note', { body: full });
+    try {
+      assert.ok((await alice.call('get_note', { id })).body === full);
+      const replacement = body.padStart(1_000_000, '新');
+      await alice.call('update_note', { id, body: replacement });
+      assert.ok((await alice.call('get_note', { id })).body === replacement);
+      const oversized = full + '字';
+      assert.match(await alice.denied('create_note', { body: oversized }), /1000000/);
+      assert.match(await alice.denied('update_note', { id, body: oversized }), /1000000/);
+      assert.ok((await alice.call('get_note', { id })).body === replacement);
+      const tooLarge = await app.inject({
+        method: 'POST', url: url.pathname,
+        headers: { authorization: alice.token.authorization, 'content-type': 'application/json' },
+        payload: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: { padding: 'x'.repeat(6_065_536) } })
+      });
+      assert.equal(tooLarge.statusCode, 413);
+      assert.match(tooLarge.json().error.message, /6065536 bytes/);
+    } finally {
+      await alice.call('delete_note', { id });
+    }
+  });
+
   const regular = await alice.issue(['items:read', 'items:write', 'search:read']);
   const probe = (headers: Record<string, string>) => app.inject({
     method: 'POST', url: url.pathname, headers, payload: { jsonrpc: '2.0', id: 1, method: 'tools/list' }
