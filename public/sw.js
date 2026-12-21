@@ -1,4 +1,4 @@
-const CACHE_NAME = "memodock-shell-v2";
+const CACHE_NAME = "memodock-shell-v3";
 const SHELL_FILES = [
   "/",
   "/index.html",
@@ -20,7 +20,10 @@ self.addEventListener("install", (event) => {
 });
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil(Promise.all([self.clients.claim(), caches.delete("memodock-shell-v1")]));
+  event.waitUntil(Promise.all([
+    caches.delete("memodock-shell-v1"),
+    caches.delete("memodock-shell-v2")
+  ]).then(() => self.clients.claim()));
 });
 
 self.addEventListener("fetch", (event) => {

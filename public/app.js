@@ -1,7 +1,7 @@
 import { applyLanguage, locale, showMessage, t } from "./lib/language.js";
 import { buildCapture, normalizeUrl } from "./lib/capture.js";
 import { askQuestion, fetchInbox, fetchItem, searchItems, syncCapture } from "./lib/api.js";
-import { findCaptureByKey, getCapture, getCaptures, putCapture, takeShared } from "./lib/store.js";
+import { enqueueCapture, getCapture, getCaptures, putCapture, takeShared } from "./lib/store.js";
 
 const elements = {
   captureForm: document.querySelector("#capture-form"),
@@ -104,21 +104,18 @@ async function importSharedCaptures() {
 async function handleCaptureSubmit(event) {
   event.preventDefault();
   const files = [...elements.captureFiles.files];
-  const hasContent = elements.captureBody.value.trim() || elements.captureUrl.value.trim();
   const capture = buildCapture({
-    title: elements.captureTitle.value.trim() || (hasContent ? "" : t("Untitled item")),
+    title: elements.captureTitle.value,
     body: elements.captureBody.value,
     sourceUrl: elements.captureUrl.value,
     files,
     captureMethod: new URLSearchParams(location.search).has("shared") ? "android_share" : "pwa"
   });
-  const existing = await findCaptureByKey(capture.idempotencyKey);
-  if (existing) {
+  if (!await enqueueCapture(capture)) {
     showMessage(elements.captureMessage, "Already in Inbox. Duplicate skipped.");
     await refreshInbox();
     return;
   }
-  await putCapture(capture);
   elements.captureForm.reset();
   showFileNames();
   showMessage(elements.captureMessage, "Saved on this device. Syncing…");
