@@ -1,5 +1,5 @@
 import { KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react';
-import { formatRelativeDate, request, typeLabel } from '../api.js';
+import { formatRelativeDate, request, shortcutModifier, typeLabel } from '../api.js';
 import type { Item, ThemeMode, View } from '../types.js';
 import { Icon, IconName, itemTypeIcon } from './Icons.js';
 
@@ -271,7 +271,7 @@ export function CommandPalette({
         <div className="palette-footer">
           <span><kbd className="kbd-chip">↑</kbd> <kbd className="kbd-chip">↓</kbd> 选择</span>
           <span><kbd className="kbd-chip">Enter</kbd> 打开</span>
-          <span><kbd className="kbd-chip">⌘K</kbd> 随时唤起</span>
+          <span><kbd className="kbd-chip">{shortcutModifier} K</kbd> 随时唤起</span>
         </div>
       </div>
     </div>

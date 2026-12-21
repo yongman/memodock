@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
-import { apiBase, formatRelativeDate, privacyLabel, request, typeLabel } from '../api.js';
+import { apiBase, formatRelativeDate, privacyLabel, request, shortcutModifier, typeLabel } from '../api.js';
 import type {
   Collection,
   Item,
@@ -605,7 +605,7 @@ export function ItemDetail({
             <section className="detail-edit-surface" aria-label="编辑笔记">
               <div className="edit-banner">
                 <span>编辑模式 · 每次保存会生成新的历史版本</span>
-                <kbd className="kbd-chip">⌘S 保存</kbd>
+                <kbd className="kbd-chip">{shortcutModifier} S 保存</kbd>
               </div>
 
               <label>

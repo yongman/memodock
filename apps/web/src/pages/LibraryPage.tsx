@@ -75,10 +75,10 @@ export function LibraryPage({
 
   return (
     <div className="page-body">
-      <div className="page-heading">
+      <div className="page-heading library-heading">
         <div>
           <h1>{title}</h1>
-          <p className="page-subtitle">{subtitle}</p>
+          {subtitle && <p className="page-subtitle">{subtitle}</p>}
         </div>
         <div className="page-heading-actions">
           <button type="button" className="secondary-button btn-sm" onClick={onRefresh} disabled={loading}>
@@ -100,6 +100,7 @@ export function LibraryPage({
                 key={entry.value}
                 type="button"
                 className={typeFilter === entry.value ? 'filter-pill active' : 'filter-pill'}
+                aria-pressed={typeFilter === entry.value}
                 onClick={() => setTypeFilter(entry.value)}
               >
                 {entry.label}
@@ -139,6 +140,7 @@ export function LibraryPage({
                 type="button"
                 className={layout === 'grid' ? 'layout-btn active' : 'layout-btn'}
                 onClick={() => switchLayout('grid')}
+                aria-pressed={layout === 'grid'}
                 aria-label="卡片视图"
                 title="卡片视图"
               >
@@ -148,6 +150,7 @@ export function LibraryPage({
                 type="button"
                 className={layout === 'list' ? 'layout-btn active' : 'layout-btn'}
                 onClick={() => switchLayout('list')}
+                aria-pressed={layout === 'list'}
                 aria-label="列表视图"
                 title="列表视图"
               >
@@ -162,7 +165,7 @@ export function LibraryPage({
             共 <strong>{filteredItems.length}</strong> 条内容
             {filteredItems.length !== items.length && `（已从 ${items.length} 条中筛选）`}
           </span>
-          <span className="shortcut-hint">按 <kbd className="kbd-chip">J</kbd> / <kbd className="kbd-chip">K</kbd> 浏览 · <kbd className="kbd-chip">⌘K</kbd> 搜索</span>
+          <span className="shortcut-hint">按 <kbd className="kbd-chip">J</kbd> / <kbd className="kbd-chip">K</kbd> 浏览</span>
         </div>
 
         {loading && items.length === 0 ? (

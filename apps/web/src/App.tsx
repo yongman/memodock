@@ -7,7 +7,8 @@ import {
   loadQueue,
   loadThemeMode,
   request,
-  saveThemeMode
+  saveThemeMode,
+  shortcutModifier
 } from './api.js';
 import { CommandPalette } from './components/CommandPalette.js';
 import { BrandLogo, Icon, IconName } from './components/Icons.js';
@@ -168,12 +169,12 @@ function SidebarContent({
 function ShortcutsModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   if (!open) return null;
   const rows: Array<[string[], string]> = [
-    [['⌘', 'K'], '打开命令面板与即时搜索'],
+    [[shortcutModifier, 'K'], '打开命令面板与即时搜索'],
     [['N'], '快速记录一条新内容'],
     [['/'], '聚焦全局搜索'],
     [['J', 'K'], '在笔记列表中上下切换'],
-    [['⌘', 'Enter'], '在记录框中立即保存笔记'],
-    [['⌘', 'S'], '在详情编辑模式下保存新版本'],
+    [[shortcutModifier, 'Enter'], '在记录框中立即保存笔记'],
+    [[shortcutModifier, 'S'], '在详情编辑模式下保存新版本'],
     [['Esc'], '退出编辑、关闭弹窗或详情抽屉'],
     [['?'], '显示 / 隐藏快捷键列表']
   ];
@@ -458,7 +459,7 @@ export function App({
     const greeting = hour < 6 ? '夜深了' : hour < 12 ? '早安' : hour < 18 ? '午安' : '晚上好';
 
     const titles: Record<string, [string, string]> = {
-      inbox: [`${greeting}，${user.displayName}`, '随手记录的灵感、链接与文件会先停靠在这里，随时整理与检索。'],
+      inbox: [`${greeting}，${user.displayName}`, ''],
       all: ['全部内容', '你的整个个人知识库，所有未删除记录按时间脉络沉淀于此。'],
       favorites: ['收藏', '反复回看的核心观点、参考资料与精选摘录。'],
       archived: ['归档', '已完成处理但仍保留在全文与 AI 检索中的静默档案。']
@@ -552,8 +553,8 @@ export function App({
             aria-label="打开命令面板与全局搜索"
           >
             <Icon name="search" size={15} />
-            <span>搜索笔记、跳转视图或执行命令…</span>
-            <kbd className="kbd-chip">⌘K</kbd>
+            <span>搜索笔记或执行命令…</span>
+            <kbd className="kbd-chip">{shortcutModifier} K</kbd>
           </button>
 
           <div className="header-actions">
