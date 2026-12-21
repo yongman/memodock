@@ -1,5 +1,5 @@
-import { DragEvent, FormEvent, KeyboardEvent, useEffect, useRef, useState } from 'react';
-import { queueCapture, request } from '../api.js';
+import { DragEvent, FormEvent, KeyboardEvent, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { queueCapture, request, shortcutModifier } from '../api.js';
 import { createClientId } from '../client-id.js';
 import { VoiceCapture } from '../features.js';
 import type { Item } from '../types.js';
@@ -19,9 +19,9 @@ export function Composer({
 }) {
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
-  const [type, setType] = useState<Item['type']>('note');
+  const [selectedType, setSelectedType] = useState<Item['type'] | null>(null);
   const [format, setFormat] = useState('markdown');
-  const [sourceUrl, setSourceUrl] = useState('');
+  const [customSource, setCustomSource] = useState<string | null>(null);
   const [privacyClass, setPrivacyClass] = useState<Item['privacyClass']>('standard');
   const [file, setFile] = useState<File | null>(null);
   const [saving, setSaving] = useState(false);
@@ -30,34 +30,27 @@ export function Composer({
   const [dragging, setDragging] = useState(false);
   const bodyInputRef = useRef<HTMLTextAreaElement>(null);
 
+  const optionsId = useId();
+  const trimmedBody = body.trim();
+  const link = URL_ONLY_RE.test(trimmedBody) ? trimmedBody : '';
+  const sourceUrl = customSource ?? link;
+  const type = selectedType ?? (link ? 'link' : 'note');
+
   useEffect(() => {
     if (autoFocusSignal > 0) {
-      setExpanded(true);
       window.requestAnimationFrame(() => bodyInputRef.current?.focus());
     }
   }, [autoFocusSignal]);
 
-  // Auto-grow textarea height smoothly
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = bodyInputRef.current;
     if (!el) return;
     el.style.height = 'auto';
-    const nextHeight = Math.min(Math.max(el.scrollHeight, expanded ? 104 : 64), 360);
-    el.style.height = `${nextHeight}px`;
-  }, [body, expanded]);
-
-  const handleBodyChange = (nextBody: string) => {
-    setBody(nextBody);
-    if (saveState !== 'idle') setSaveState('idle');
-    // Smart URL detection when pasting a standalone link
-    if (!sourceUrl && URL_ONLY_RE.test(nextBody.trim())) {
-      setSourceUrl(nextBody.trim());
-      if (type === 'note') setType('link');
-    }
-  };
+    el.style.height = `${el.scrollHeight}px`;
+  }, [body]);
 
   const handleBodyKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+    if (!event.nativeEvent.isComposing && (event.metaKey || event.ctrlKey) && event.key === 'Enter') {
       event.preventDefault();
       event.currentTarget.form?.requestSubmit();
     }
@@ -76,18 +69,26 @@ export function Composer({
     event.preventDefault();
     setDragging(false);
     const dropped = event.dataTransfer.files?.[0];
-    if (dropped) {
-      setFile(dropped);
-      setExpanded(true);
-    }
+    if (dropped) setFile(dropped);
   };
 
   const detectedUrl = !sourceUrl ? body.match(FIRST_URL_RE)?.[0] : null;
 
+  const clearDraft = () => {
+    setTitle('');
+    setBody('');
+    setCustomSource(null);
+    setSelectedType(null);
+    setFile(null);
+    setExpanded(false);
+    onSaved();
+    window.requestAnimationFrame(() => bodyInputRef.current?.focus());
+  };
+
   const save = async (event: FormEvent) => {
     event.preventDefault();
     if (saving) return;
-    if (!body.trim() && !file) {
+    if (!trimmedBody && !file) {
       setSaveState('error');
       onStatus('写点内容或拖入附件后再保存');
       bodyInputRef.current?.focus();
@@ -114,26 +115,15 @@ export function Composer({
         form.append('file', file);
         await request(`/api/v1/items/${data.item.id}/attachments`, { method: 'POST', body: form });
       }
-      setTitle('');
-      setBody('');
-      setSourceUrl('');
-      setFile(null);
-      setType('note');
+      clearDraft();
       setSaveState('saved');
       onStatus('已保存到 Inbox');
-      onSaved();
-      window.requestAnimationFrame(() => bodyInputRef.current?.focus());
     } catch (error) {
       if (!navigator.onLine && !file) {
         queueCapture(payload);
-        setTitle('');
-        setBody('');
-        setSourceUrl('');
-        setType('note');
+        clearDraft();
         setSaveState('queued');
         onStatus('已进入离线队列，恢复网络后自动上传');
-        onSaved();
-        window.requestAnimationFrame(() => bodyInputRef.current?.focus());
       } else {
         setSaveState('error');
         onStatus(error instanceof Error ? error.message : '保存失败');
@@ -143,56 +133,28 @@ export function Composer({
     }
   };
 
-  const hasContent = Boolean(title.trim() || body.trim() || file || sourceUrl.trim());
-
   return (
     <section
-      className={`composer-card ${expanded || hasContent ? 'is-expanded' : ''} ${saving ? 'is-saving' : ''} ${dragging ? 'is-dragging' : ''}`}
+      className={`composer-card ${saving ? 'is-saving' : ''} ${dragging ? 'is-dragging' : ''}`}
       aria-busy={saving}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
-      <form onSubmit={save}>
-        {(expanded || hasContent) && (
-          <input
-            className="composer-title"
-            value={title}
-            onChange={(event) => setTitle(event.target.value)}
-            placeholder="标题（可选）"
-            aria-label="笔记标题"
+      <form onSubmit={save} onChange={() => setSaveState('idle')}>
+        <div className="composer-prompt">
+          <Icon name="chevron-right" size={22} />
+          <textarea
+            ref={bodyInputRef}
+            className="composer-body"
+            value={body}
+            onChange={(event) => setBody(event.target.value)}
+            onKeyDown={handleBodyKeyDown}
+            placeholder="记下灵感、粘贴链接或拖入文件…"
+            aria-label="记录正文"
+            rows={1}
           />
-        )}
-
-        <textarea
-          ref={bodyInputRef}
-          className="composer-body"
-          value={body}
-          onFocus={() => setExpanded(true)}
-          onChange={(event) => handleBodyChange(event.target.value)}
-          onKeyDown={handleBodyKeyDown}
-          placeholder="记录灵感、粘贴链接、Markdown、代码片段，或直接拖入文件…"
-          aria-label="记录正文"
-          rows={expanded ? 3 : 2}
-        />
-
-        {detectedUrl && (
-          <div className="composer-url-hint">
-            <Icon name="link" size={13} />
-            <span>检测到链接</span>
-            <button
-              type="button"
-              className="text-chip-action"
-              onClick={() => {
-                setSourceUrl(detectedUrl);
-                setType('link');
-                setExpanded(true);
-              }}
-            >
-              设为来源 URL
-            </button>
-          </div>
-        )}
+        </div>
 
         {file && (
           <div className="composer-file-pill">
@@ -205,74 +167,29 @@ export function Composer({
           </div>
         )}
 
-        {(expanded || hasContent) && (
-          <div className="composer-meta-bar">
-            <div className="composer-pills">
-              <div className="segmented-mini" role="group" aria-label="内容类型">
-                {([['note', '笔记'], ['link', '链接'], ['clip', '剪藏']] as const).map(([val, lbl]) => (
-                  <button
-                    key={val}
-                    type="button"
-                    className={type === val ? 'seg-btn active' : 'seg-btn'}
-                    onClick={() => setType(val)}
-                  >
-                    {lbl}
-                  </button>
-                ))}
-              </div>
-
-              <select
-                className="compact-select"
-                value={format}
-                onChange={(event) => setFormat(event.target.value)}
-                aria-label="内容格式"
-              >
-                <option value="markdown">Markdown</option>
-                <option value="plain">纯文本</option>
-                <option value="code">代码</option>
-              </select>
-
-              <select
-                className="compact-select"
-                value={privacyClass}
-                onChange={(event) => setPrivacyClass(event.target.value as Item['privacyClass'])}
-                aria-label="隐私范围"
-              >
-                <option value="standard">按策略处理</option>
-                <option value="sensitive">敏感内容</option>
-                <option value="local_only">仅本机处理</option>
-              </select>
-            </div>
-
-            <div className="composer-source-row">
-              <span className="composer-source-icon"><Icon name="link" size={14} /></span>
-              <input
-                value={sourceUrl}
-                onChange={(event) => setSourceUrl(event.target.value)}
-                placeholder="来源 URL（可选，便于溯源）"
-                type="url"
-                aria-label="来源 URL"
-              />
-            </div>
-          </div>
-        )}
-
         <div className="composer-footer">
           <div className="composer-footer-left">
             <label className="icon-tool-btn" title="添加附件（或直接拖拽到卡片）">
               <Icon name="paperclip" size={15} />
               <span>附件</span>
-              <input type="file" onChange={(event) => { setFile(event.target.files?.[0] ?? null); setExpanded(true); }} />
+              <input
+                type="file"
+                onChange={(event) => {
+                  setFile(event.target.files?.[0] ?? null);
+                  event.target.value = '';
+                }}
+              />
             </label>
             <VoiceCapture request={request} onSaved={onSaved} onStatus={onStatus} />
             <button
               type="button"
               className={`icon-tool-btn ${expanded ? 'active' : ''}`}
               onClick={() => setExpanded((v) => !v)}
-              title="展开或收起更多字段"
+              aria-expanded={expanded}
+              aria-controls={optionsId}
             >
-              <Icon name="sliders" size={15} />
               <span>{expanded ? '收起选项' : '更多选项'}</span>
+              <Icon name="chevron" size={15} />
             </button>
           </div>
 
@@ -281,18 +198,98 @@ export function Composer({
               {saving
                 ? '正在写入…'
                 : saveState === 'saved'
-                ? '已落地 Inbox'
+                ? '已保存'
                 : saveState === 'queued'
                 ? '已入离线队列'
                 : saveState === 'error'
-                ? '请补充内容后重试'
-                : '⌘ + Enter'}
+                ? '保存失败'
+                : `${shortcutModifier} + Enter`}
             </span>
             <button type="submit" className="primary-button" disabled={saving}>
               <span>{saving ? '保存中…' : '保存笔记'}</span>
               <Icon name="arrow-up" size={15} />
             </button>
           </div>
+        </div>
+
+        <div id={optionsId} className="composer-meta-bar" hidden={!expanded}>
+          <input
+            className="composer-title"
+            value={title}
+            onChange={(event) => setTitle(event.target.value)}
+            placeholder="标题（可选）"
+            aria-label="笔记标题"
+          />
+          <div className="composer-pills">
+            <div className="segmented-mini" role="group" aria-label="内容类型">
+              {([['note', '笔记'], ['link', '链接'], ['clip', '剪藏']] as const).map(([val, lbl]) => (
+                <button
+                  key={val}
+                  type="button"
+                  className={type === val ? 'seg-btn active' : 'seg-btn'}
+                  aria-pressed={type === val}
+                  onClick={() => setSelectedType(val)}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+
+            <select
+              className="compact-select"
+              value={format}
+              onChange={(event) => setFormat(event.target.value)}
+              aria-label="内容格式"
+            >
+              <option value="markdown">Markdown</option>
+              <option value="plain">纯文本</option>
+              <option value="code">代码</option>
+            </select>
+
+            <select
+              className="compact-select"
+              value={privacyClass}
+              onChange={(event) => setPrivacyClass(event.target.value as Item['privacyClass'])}
+              aria-label="隐私范围"
+            >
+              <option value="standard">按策略处理</option>
+              <option value="sensitive">敏感内容</option>
+              <option value="local_only">仅本机处理</option>
+            </select>
+          </div>
+
+          <div className="composer-source-row">
+            <span className="composer-source-icon"><Icon name="link" size={14} /></span>
+            <input
+              value={sourceUrl}
+              onChange={(event) => setCustomSource(event.target.value)}
+              onInvalid={(event) => {
+                if (!expanded) {
+                  event.preventDefault();
+                  onStatus('请展开更多选项，检查来源 URL');
+                }
+              }}
+              placeholder="来源 URL（可选，便于溯源）"
+              type="url"
+              aria-label="来源 URL"
+            />
+          </div>
+          {detectedUrl && (
+            <div className="composer-url-hint">
+              <Icon name="link" size={13} />
+              <span>检测到链接</span>
+              <button
+                type="button"
+                className="text-chip-action"
+                onClick={() => {
+                  setCustomSource(detectedUrl);
+                  setSelectedType('link');
+                }}
+              >
+                设为来源 URL
+              </button>
+            </div>
+          )}
         </div>
       </form>
       {dragging && (

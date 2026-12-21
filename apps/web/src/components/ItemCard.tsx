@@ -40,6 +40,7 @@ export function ItemCard({
 
   const snippet = cleanSnippet(item.snippet || item.body || '');
   const displayTitle = item.title || (snippet ? snippet.slice(0, 48) : '未命名笔记');
+  const showSnippet = snippet.length > 0 && snippet !== displayTitle;
   const iconName = itemTypeIcon(item.type);
 
   if (layout === 'list') {
@@ -65,7 +66,7 @@ export function ItemCard({
               </span>
             )}
           </div>
-          {snippet && <p className="item-row-snippet">{snippet}</p>}
+          {showSnippet && <p className="item-row-snippet">{snippet}</p>}
         </div>
         <div className="item-row-meta">
           {(item.tags ?? []).slice(0, 2).map((tag) => (
@@ -159,7 +160,7 @@ export function ItemCard({
       </div>
 
       <h3 className="item-card-title">{displayTitle}</h3>
-      <p className="item-card-snippet">{snippet || '暂无正文内容'}</p>
+      {showSnippet && <p className="item-card-snippet">{snippet}</p>}
 
       <div className="item-card-bottom">
         <div className="tag-row">

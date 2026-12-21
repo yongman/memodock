@@ -3,6 +3,8 @@ import type { Item, ThemeMode } from './types.js';
 
 export const apiBase = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:4000';
 
+export const shortcutModifier = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl';
+
 const queueKey = 'memodock-offline-queue';
 const recentKey = 'memodock-recent-cache';
 const themeKey = 'memodock-theme-mode';
@@ -101,7 +103,7 @@ export function applyTheme(mode: ThemeMode) {
   const resolved = mode === 'system' ? (prefersDark ? 'dark' : 'light') : mode;
   document.documentElement.dataset.theme = resolved;
   const metaTheme = document.querySelector('meta[name="theme-color"]');
-  if (metaTheme) metaTheme.setAttribute('content', resolved === 'dark' ? '#111315' : '#F7F6F2');
+  if (metaTheme) metaTheme.setAttribute('content', resolved === 'dark' ? '#101620' : '#F4F7FA');
 }
 
 export function loadRecentSearches(): string[] {
