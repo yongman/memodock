@@ -43,3 +43,27 @@ export function normalizeSearchText(value: string) {
     .trim()
     .slice(0, 500);
 }
+
+const chineseWords = new Intl.Segmenter('zh', { granularity: 'word' });
+const questionWords = new Set([
+  '我', '我的', '我们', '你', '请', '请问', '帮', '能', '可以', '告诉', '一下', '总结', '关于',
+  '笔记', '记录', '内容', '相关', '里', '中', '有', '的', '了', '是', '在', '吗', '呢', '和',
+  '哪些', '哪个', '什么', '什么时候', '何时', '时间', '时候', '多少', '如何', '怎么', '哪里', '为什么'
+]);
+const genericTerms = new Set(['项目', '计划', '上线', '最近', '收藏', '知识', '知识库']);
+
+// Postgres simple text search and local-hash can both treat a Chinese clause as one token.
+export function chineseQuestionTerms(question: string) {
+  // Keep the original search for long prompts. A prefix could omit a qualifier.
+  if (question.length > 500) return [];
+  const query = normalizeSearchText(question);
+  if (!/\p{Script=Han}/u.test(query)) return [];
+  const terms = new Set<string>();
+  for (const { segment, isWordLike } of chineseWords.segment(query)) {
+    if (isWordLike && !questionWords.has(segment)) terms.add(segment.toLowerCase());
+  }
+  if (terms.size > 8) return [];
+  const keywords = [...terms];
+  const hasTopic = keywords.some(term => term.length >= 2 && /\p{L}/u.test(term) && !genericTerms.has(term));
+  return hasTopic ? keywords : [];
+}

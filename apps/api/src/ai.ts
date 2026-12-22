@@ -30,8 +30,8 @@ function untrustedEvidence(evidence: Evidence[]) {
 export function localAnswer(question: string, evidence: Evidence[], language: 'zh-CN' | 'en') {
   const english = language === 'en';
   if (evidence.length === 0) {
-    if (english) return 'There is not enough evidence in your library. Capture relevant items or narrow your search.';
-    return '当前知识库中没有足够证据回答这个问题。请先捕获相关内容，或缩小查询范围。';
+    if (english) return 'There is not enough evidence in this scope. Try a keyword from a note or save a related note first. If you limited the search, try the entire library.';
+    return '当前范围内没有找到相关证据。请用笔记中的关键词重试，或先保存一条相关笔记。如果限定了检索范围，可以切换到「全部知识库」。';
   }
 
   const summary = evidence

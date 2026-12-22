@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { answerWithEvidence, createConversation, getChatSettings, lineDiff } from './ai.js';
 import { config } from './config.js';
 import { pool } from './db.js';
-import { EMBEDDING_DIMENSIONS, createLocalEmbedding, normalizeSearchText } from './embedding.js';
+import { EMBEDDING_DIMENSIONS, chineseQuestionTerms, createLocalEmbedding, normalizeSearchText } from './embedding.js';
 import {
   contentHash, createItem, createSyncEvent, deleteItem, embeddingForItem, findItems, itemById,
   itemPatchSchema, itemSchema, listQuerySchema, normalizedSource, noteRequestByteLimit, requireItem, updateItem,
@@ -185,7 +185,11 @@ function bodyFromRequest(request: FastifyRequest) {
 }
 
 async function findEvidence(ownerId: string, input: SearchInput) {
-  const rows = await findItems(ownerId, input);
+  let rows = await findItems(ownerId, input);
+  if (!rows.length && input.q) {
+    const terms = chineseQuestionTerms(input.q);
+    if (terms.length) rows = await findItems(ownerId, input, terms);
+  }
   return rows.map((item) => ({
     id: item.id as string,
     title: item.title as string,

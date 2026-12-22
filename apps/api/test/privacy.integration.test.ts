@@ -154,6 +154,83 @@ test('saving and enabling a model reaches chat over HTTP and preserves local fal
   assert.equal(requests.length, 3);
 });
 
+test('Chinese questions retrieve scoped evidence before applying model privacy rules', { skip: !enabled }, async t => {
+  const app = await buildApp();
+  const owner = await register(app, 'Questions');
+  const other = await register(app, 'Other');
+  t.after(async () => {
+    await pool.query('DELETE FROM users WHERE id IN ($1, $2)', [owner.id, other.id]);
+    await app.close();
+  });
+  const headers = { cookie: owner.cookie, 'x-csrf-token': owner.csrfToken };
+  const add = async (title: string, body: string, privacyClass = 'standard', account = owner) => {
+    const result = await app.inject({
+      method: 'POST', url: '/api/v1/items',
+      headers: { cookie: account.cookie, 'x-csrf-token': account.csrfToken },
+      payload: { title, body, privacyClass }
+    });
+    assert.equal(result.statusCode, 201);
+    return result.json().item.id;
+  };
+  const target = await add('发布安排', '海棠项目定于五月二十日上线。');
+  await add('其他项目', '兰花项目上线时间待定。');
+  await add('海棠项目', '内部上线安排', 'local_only');
+  await add('海棠项目', '其他用户的上线计划', 'standard', other);
+  await add('银杏项目', '六月上线', 'sensitive');
+  const plan = await add('海棠计划', '海棠计划的上线日期是2027年1月15日。');
+  const saved = await app.inject({
+    method: 'PUT', url: '/api/v1/settings/providers/custom', headers,
+    payload: { baseUrl: 'http://127.0.0.1:11434', model: 'fixture-model', action: 'activate' }
+  });
+  assert.equal(saved.statusCode, 200);
+  const prompts: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (_url: string, options: RequestInit) => {
+    prompts.push(JSON.parse(String(options.body)).messages[1].content);
+    return Response.json({ choices: [{ message: { content: '合成回答 [Evidence 1]' } }] });
+  });
+  const ask = async (question: string, view = 'all') => {
+    const response = await app.inject({ method: 'POST', url: '/api/v1/ai/ask', headers, payload: { question, view } });
+    assert.equal(response.statusCode, 200);
+    return response.json();
+  };
+  const question = '海棠项目的上线时间是什么时候？';
+  for (const [query, view] of [
+    [question, 'favorites'],
+    ['紫藤项目的上线时间是什么时候？', 'all'],
+    ['请总结一下我的笔记', 'all'],
+    ['项目什么时候上线？', 'all']
+  ]) {
+    const missing = await ask(query, view);
+    assert.equal(missing.processing.localReason, 'no_evidence');
+    assert.equal(missing.processing.model, 'local-evidence-v1');
+    assert.match(missing.message.content, /笔记中的关键词/);
+    assert.equal(missing.evidenceSufficient, false);
+    assert.deepEqual(missing.message.citations, []);
+  }
+  assert.equal(prompts.length, 0);
+  for (const query of ['海棠项目', question]) {
+    const answer = await ask(query);
+    assert.equal(answer.provider, 'custom', JSON.stringify(answer.processing));
+    assert.equal(answer.processing.excludedCount, 1);
+    assert.deepEqual(answer.message.citations.map((citation: { itemId: string }) => citation.itemId), [target]);
+    const prompt = prompts.at(-1);
+    assert.ok(prompt && prompt.includes(query));
+    assert.match(prompt, /五月二十日/);
+    assert.doesNotMatch(prompt, /兰花|内部|其他用户|海棠计划/);
+  }
+  const natural = await ask('海棠计划什么时候上线？');
+  assert.equal(natural.processing.channel, 'cloud');
+  assert.equal(natural.processing.model, 'fixture-model');
+  assert.equal(natural.processing.excludedCount, 0);
+  assert.equal(natural.message.content, '合成回答 [Evidence 1]');
+  assert.deepEqual(natural.message.citations.map((citation: { itemId: string }) => citation.itemId), [plan]);
+  assert.ok(prompts.at(-1)?.includes('2027年1月15日'));
+  const privateAnswer = await ask('银杏项目什么时候上线？');
+  assert.equal(privateAnswer.processing.localReason, 'private_evidence');
+  assert.equal(privateAnswer.message.citations.length, 1);
+  assert.equal(prompts.length, 3);
+});
+
 test('an ask spanning activation never uses the saved-only endpoint with the new policy', { skip: !enabled }, async t => {
   const app = await buildApp();
   const owner = await register(app, 'Snapshot');

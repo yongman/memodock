@@ -119,7 +119,7 @@ export async function requireItem(ownerId: string, itemId: string, expectedType?
 
 export type SearchInput = z.infer<typeof listQuerySchema>;
 
-export async function findItems(ownerId: string, input: SearchInput) {
+export async function findItems(ownerId: string, input: SearchInput, requiredTerms: string[] = []) {
   const params: unknown[] = [ownerId];
   const conditions = ['i.owner_id = $1'];
   const query = normalizeSearchText(input.q ?? '');
@@ -155,7 +155,13 @@ export async function findItems(ownerId: string, input: SearchInput) {
   }
 
   let score = '0::float8';
-  if (query) {
+  if (requiredTerms.length) {
+    // Require every term in the same note, treating punctuation as literal text.
+    for (const term of requiredTerms) {
+      params.push(term);
+      conditions.push(`strpos(lower(i.title || ' ' || i.body), $${params.length}) > 0`);
+    }
+  } else if (query) {
     params.push(query);
     const queryIndex = params.length;
     params.push(vectorLiteral(query));

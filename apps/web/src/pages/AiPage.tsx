@@ -21,7 +21,7 @@ function localExplanation(reason?: string | null) {
     case 'invalid_key': return t('The saved API key could not be read. Check encryption settings and save the key again.');
     case 'invalid_endpoint': return t('Check the provider URL.');
     case 'private_evidence': return t('Privacy settings exclude all matches from model requests.');
-    case 'no_evidence': return t('No matching evidence was found. The question stayed local.');
+    case 'no_evidence': return t('No matches in the selected scope. The question stayed local and the model was skipped.');
     case 'empty_response': return t('The provider returned an empty answer. Showing local evidence.');
     case 'provider_error': return t('The model request failed. Check the endpoint, model and API key. Showing local evidence.');
   }
@@ -39,7 +39,9 @@ function AnswerTrace({ metadata }: { metadata: NonNullable<Message['processingMe
       <span>·</span>
       <span>{t('Model')} {model}</span>
       <span>·</span>
-      <span>{t('Scope')} {!fallback && metadata.scope === 'policy-allowed-content' ? t('Allowed by policy') : t('All matches')}</span>
+      {reason !== 'no_evidence' && (
+        <span>{t('Scope')} {!fallback && metadata.scope === 'policy-allowed-content' ? t('Allowed by policy') : t('All matches')}</span>
+      )}
       {!fallback && metadata.excludedCount ? (
         <>
           <span>·</span>
@@ -185,7 +187,7 @@ export function AiPage({
       <div className="page-heading">
         <div>
           <h1>{t('Ask your library')}</h1>
-          <p className="page-subtitle">{t('Answers cite evidence from your library. If there is too little evidence, the assistant will say so.')}</p>
+          <p className="page-subtitle">{t('Answers cite your library. The configured model is called only when matching evidence can be shared under your privacy settings.')}</p>
         </div>
         <div className="page-heading-actions">
           <button
@@ -326,7 +328,7 @@ export function AiPage({
                 </div>
               </div>
             )}
-            <div ref={endRef} />
+            <div className="chat-end" ref={endRef} />
           </div>
 
           <form className="chat-composer" onSubmit={submit}>
