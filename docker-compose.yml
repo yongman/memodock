@@ -25,7 +25,6 @@ x-api: &api
     PROVIDER_ENCRYPTION_KEY: ${PROVIDER_ENCRYPTION_KEY:-}
     # Set OLLAMA_ALLOWED_HOSTS=* in .env to allow any Ollama host for every account.
     OLLAMA_ALLOWED_HOSTS: "${OLLAMA_ALLOWED_HOSTS:-}"
-    OPENAI_COMPATIBLE_LAN_ENDPOINTS: ${OPENAI_COMPATIBLE_LAN_ENDPOINTS:-}
   networks: [backend]
 
 services:

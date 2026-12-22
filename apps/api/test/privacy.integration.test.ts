@@ -31,7 +31,7 @@ async function register(app: Awaited<ReturnType<typeof buildApp>>, displayName: 
   return { id: response.json().user.id, email, cookie: sessionCookie(response), csrfToken: response.json().csrfToken as string };
 }
 
-test('provider settings and requests share LAN policy and isolate account credentials', { skip: !enabled }, async t => {
+test('provider settings and requests share endpoint rules and isolate account credentials', { skip: !enabled }, async t => {
   const app = await buildApp();
   const owner = await register(app, 'LAN');
   const original = { ...config };
@@ -45,14 +45,12 @@ test('provider settings and requests share LAN policy and isolate account creden
   const list = () => app.inject({ method: 'GET', url, headers });
   const save = (provider: string, payload: object) =>
     app.inject({ method: 'PUT', url: `${url}/${provider}`, headers, payload });
-  const endpoint = '192.168.31.2:11434';
-  const root = `http://${endpoint}`;
+  const root = 'http://192.168.31.2:11434';
   config.AI_PROVIDER = 'ollama';
   config.AI_BASE_URL = root;
   config.AI_API_KEY = 'server-secret';
   config.AI_MODEL = 'qwen4:latest';
-  config.OLLAMA_ALLOWED_HOSTS = '*';
-  config.OPENAI_COMPATIBLE_LAN_ENDPOINTS = '';
+  config.OLLAMA_ALLOWED_HOSTS = '';
   config.PROVIDER_ENCRYPTION_KEY = 'a'.repeat(64);
   assert.deepEqual((await list()).json(), {
     providers: [], serverDefault: { provider: 'ollama', model: 'qwen4:latest', baseUrl: root }
@@ -84,28 +82,29 @@ test('provider settings and requests share LAN policy and isolate account creden
   }
 
   for (const provider of ['openai-compatible', 'custom']) {
-    const prefix = provider === 'custom' ? `${root}/proxy` : root;
-    const baseUrl = provider === 'custom' ? `${prefix}/v1/` : root;
-    const denied = await save(provider, { baseUrl });
-    assert.equal(denied.statusCode, 400);
-    assert.equal(denied.json().error.details.reason, 'lan_endpoint');
-    config.OPENAI_COMPATIBLE_LAN_ENDPOINTS = endpoint;
-    const secret = provider === 'custom' ? 'account-secret' : undefined;
-    const saved = await save(provider, { baseUrl, model: 'chat', apiKey: secret });
+    const saved = await save(provider, { baseUrl: root, model: 'chat', embeddingModel: 'embed', apiKey: 'account-secret' });
     assert.equal(saved.statusCode, 200);
-    assert.equal((await save(provider, { baseUrl, model: 'chat' })).statusCode, 200);
-    const adapter = await checkSavedProvider(provider, baseUrl, prefix, secret);
-    config.OPENAI_COMPATIBLE_LAN_ENDPOINTS = '';
-    await assert.rejects(adapter.chat([], 'chat'), { code: 'unsafe_provider_url' });
-  }
-  assert.equal(requests.mock.callCount(), 4);
-  assert.equal((await save('custom', { baseUrl: 'https://1.1.1.1' })).json().provider.hasApiKey, false);
-  assert.equal((await getProviderConfig(owner.id)).apiKey, null);
+    assert.equal((await save(provider, { baseUrl: root, model: 'chat' })).statusCode, 200);
+    await checkSavedProvider(provider, root, root, 'account-secret');
+    assert.equal((await getProviderConfig(owner.id)).embeddingModel, 'embed');
+    assert.equal((await createEmbeddingForProvider(owner.id, 'private', 'local_only')).channel, 'local');
 
-  for (const baseUrl of ['ftp://nas.local', 'http://user:password@nas.local', 'http://nas.local?key=secret']) {
-    const invalid = await save('ollama', { baseUrl });
-    assert.equal(invalid.statusCode, 400);
-    assert.equal(invalid.json().error.details.reason, 'invalid_url');
+    const prefix = 'https://other.internal:8443/proxy';
+    const baseUrl = `${prefix}/v1/`;
+    const changed = await save(provider, { baseUrl, model: 'chat' });
+    assert.equal(changed.statusCode, 200);
+    assert.equal(changed.json().provider.hasApiKey, false);
+    await checkSavedProvider(provider, baseUrl, prefix);
+  }
+  assert.equal(requests.mock.callCount(), 8);
+
+  config.OLLAMA_ALLOWED_HOSTS = '*';
+  for (const provider of ['openai-compatible', 'custom', 'ollama']) {
+    for (const baseUrl of ['ftp://nas.local', 'http://user:password@nas.local', 'http://nas.local?key=secret']) {
+      const invalid = await save(provider, { baseUrl });
+      assert.equal(invalid.statusCode, 400);
+      assert.equal(invalid.json().error.details.reason, 'invalid_url');
+    }
   }
   for (const { baseUrl, prefix, apiKey } of [
     { baseUrl: root, prefix: root, apiKey: 'ollama-secret' },
@@ -120,7 +119,7 @@ test('provider settings and requests share LAN policy and isolate account creden
     await assert.rejects(adapter.chat([], 'chat'), { details: { reason: 'ollama_host' } });
     config.OLLAMA_ALLOWED_HOSTS = '*';
   }
-  assert.equal(requests.mock.callCount(), 8);
+  assert.equal(requests.mock.callCount(), 12);
   assert.equal((await save('none', {})).statusCode, 200);
   assert.equal((await list()).json().serverDefault, null);
   const local = await getProviderConfig(owner.id);
@@ -197,11 +196,21 @@ for (const provider of ['openai-compatible', 'anthropic'] as const) {
       }
     }
 
-    config.AI_BASE_URL = 'http://192.168.31.2:11434/private-gateway';
-    config.OPENAI_COMPATIBLE_LAN_ENDPOINTS = '';
-    assert.equal((await saveModel()).statusCode, 400);
-    assert.equal((await ask()).provider, 'local-fallback');
-    assert.equal((await embed()).channel, 'local');
+    const lanGateway = 'http://192.168.31.2:11434/private-gateway';
+    config.AI_BASE_URL = lanGateway;
+    if (provider === 'openai-compatible') {
+      const saved = await saveModel();
+      assert.equal(saved.statusCode, 200);
+      assert.doesNotMatch(saved.body, hidden);
+      assert.equal((await ask()).provider, provider);
+      assert.deepEqual(calls.shift(), { target: `${lanGateway}/v1/chat/completions`, key, model: 'edited-model' });
+      assert.equal((await embed()).channel, 'cloud');
+      assert.deepEqual(calls.shift(), { target: `${lanGateway}/v1/embeddings`, key, model: 'embed' });
+    } else {
+      assert.equal((await saveModel()).statusCode, 400);
+      assert.equal((await ask()).provider, 'local-fallback');
+      assert.equal((await embed()).channel, 'local');
+    }
     assert.deepEqual(calls, []);
 
     config.AI_BASE_URL = gateway;

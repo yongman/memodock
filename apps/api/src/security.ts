@@ -98,7 +98,7 @@ function unsafeProviderUrl(message: string, reason = 'invalid_url'): never {
   throw new AppError('unsafe_provider_url', message, 400, { reason });
 }
 
-export function parseProviderUrl(value: string, provider: ProviderName) {
+export function parseProviderUrl(value: string, provider: ProviderName | 'public') {
   let parsed: URL;
   try {
     parsed = new URL(value);
@@ -114,24 +114,15 @@ export function parseProviderUrl(value: string, provider: ProviderName) {
   if (!hostname) unsafeProviderUrl('Provider hostname is required');
   const http = parsed.protocol === 'http:';
   if (provider === 'none') unsafeProviderUrl('The no-AI provider cannot have a network URL');
+  if (provider === 'openai-compatible' || provider === 'custom') {
+    return { url: parsed, hostname, isAllowedPrivateHost: true };
+  }
   if (provider === 'ollama') {
     const hosts = config.OLLAMA_ALLOWED_HOSTS;
     const allowed = hosts === '*' || hosts.split(',')
       .some(host => host.trim().toLowerCase().replace(/\.$/, '') === hostname);
     if (allowed) return { url: parsed, hostname, isAllowedPrivateHost: true };
     if (http) unsafeProviderUrl('HTTP Ollama URLs require an OLLAMA_ALLOWED_HOSTS entry', 'ollama_host');
-  }
-  // Only literal RFC 1918 addresses qualify. DNS names and other reserved ranges
-  // cannot acquire a plaintext exception through the compatible-provider list.
-  if ((provider === 'openai-compatible' || provider === 'custom') && isIP(hostname) === 4) {
-    const [first, second] = hostname.split('.').map(Number);
-    if (isLanIPv4(first, second)) {
-      const endpoint = `${hostname}:${parsed.port || (http ? '80' : '443')}`;
-      if (!config.OPENAI_COMPATIBLE_LAN_ENDPOINTS.split(',').some(entry => entry.trim() === endpoint)) {
-        unsafeProviderUrl('LAN address and port require an OPENAI_COMPATIBLE_LAN_ENDPOINTS entry', 'lan_endpoint');
-      }
-      return { url: parsed, hostname, isAllowedPrivateHost: true };
-    }
   }
   if (http) unsafeProviderUrl('External provider URLs must use HTTPS', 'https_required');
 
@@ -171,7 +162,7 @@ export const lookupPublicProvider: LookupFunction = (hostname, options, callback
   }, error => callback(error, ''));
 };
 
-export async function assertProviderUrlSafe(value: string, provider: ProviderName) {
+export async function assertProviderUrlSafe(value: string, provider: ProviderName | 'public') {
   const parsed = parseProviderUrl(value, provider);
   if (!parsed.isAllowedPrivateHost && !isIP(parsed.hostname)) await publicAddresses(parsed.hostname);
   return parsed;

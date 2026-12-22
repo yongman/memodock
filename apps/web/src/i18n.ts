@@ -97,7 +97,7 @@ const errors: Record<string, Message> = {
   item_conflict: 'This item changed. Reload it and try again.',
   organization_suggestion_conflict: 'This item changed. Reload it and try again.',
   share_not_found: 'This link has expired',
-  unsafe_provider_url: 'Check the provider URL and allowed hosts.',
+  unsafe_provider_url: 'Check the provider URL.',
   provider_error: 'The model provider is unavailable.',
   invalid_import: 'Choose a valid MemoDock backup.',
   import_too_large: 'Import up to 2,000 items at a time.',
@@ -118,9 +118,8 @@ export class RequestError extends Error {
 const providerUrlErrors: Record<string, Message> = {
   endpoint_required: 'Enter the endpoint URL for this provider.',
   https_required: 'This provider requires HTTPS for this address.',
-  lan_endpoint: 'This LAN address is not allowed. Ask the administrator to add its IP and port to OPENAI_COMPATIBLE_LAN_ENDPOINTS.',
   ollama_host: 'Ask the administrator to check OLLAMA_ALLOWED_HOSTS for this host.',
-  private_address: 'This private address is blocked. For a compatible LAN service, use an approved private IPv4 address and port.',
+  private_address: 'This provider requires a public address.',
   dns_failed: 'The server could not resolve the provider hostname.',
   invalid_url: 'Enter an HTTP or HTTPS base URL without credentials, query or fragment.'
 };
