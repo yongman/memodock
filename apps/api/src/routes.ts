@@ -2,7 +2,7 @@ import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { answerWithEvidence, createConversation, lineDiff } from './ai.js';
+import { answerWithEvidence, createConversation, getChatSettings, lineDiff } from './ai.js';
 import { config } from './config.js';
 import { pool } from './db.js';
 import { EMBEDDING_DIMENSIONS, createLocalEmbedding, normalizeSearchText } from './embedding.js';
@@ -21,8 +21,8 @@ import {
   safeAttachmentFilename
 } from './security.js';
 import { createSession, destroySession, hashPassword, requireSessionUser, requireUser, verifyPassword } from './auth.js';
-import { getPrivacyPolicy, normalizePrivacyClass, type PrivacyClass } from './privacy.js';
-import { getProviderConfig, providerFingerprint, serverProviderSummary, validateProviderBaseUrl } from './providers.js';
+import { getPrivacyPolicy, getPrivacySettings, normalizePrivacyClass, type PrivacyClass } from './privacy.js';
+import { providerFingerprint, requiresProviderKey, serverProviderSummary, validateProviderBaseUrl } from './providers.js';
 import {
   applySiteTemplate,
   contentHash as mediaContentHash,
@@ -2175,7 +2175,8 @@ export async function registerRoutes(app: FastifyInstance) {
       rerankerModel: z.string().trim().max(200).optional(),
       ocrModel: z.string().trim().max(200).optional(),
       transcribeModel: z.string().trim().max(200).optional(),
-      apiKey: z.string().max(500).optional(),
+      apiKey: z.string().trim().max(500).optional(),
+      enableProvider: z.boolean().default(false),
       isDefault: z.boolean().default(true)
     }).parse(request.body);
     if (input.embeddingDimensions && input.embeddingDimensions !== EMBEDDING_DIMENSIONS) {
@@ -2210,8 +2211,12 @@ export async function registerRoutes(app: FastifyInstance) {
     const embeddingVersion = input.embeddingVersion ?? previousEmbedding?.embeddingVersion ?? '1';
     const embeddingDimensions = input.embeddingDimensions ?? previousEmbedding?.embeddingDimensions ?? EMBEDDING_DIMENSIONS;
     const encryptedApiKey = input.apiKey ? encryptProviderKey(input.apiKey) : '';
+    const requiresKey = requiresProviderKey(providerName, baseUrl);
+    // The first explicit activation and the provider save must succeed together.
+    // An existing privacy policy always wins, including a concurrent privacy edit.
     const result = await pool.query(
-      `INSERT INTO provider_settings
+      `WITH saved AS (
+       INSERT INTO provider_settings
         (owner_id, provider, base_url, model, embedding_model, embedding_version,
          embedding_dimensions, reranker_model, ocr_model, transcribe_model,
          encrypted_api_key, is_default)
@@ -2233,12 +2238,20 @@ export async function registerRoutes(app: FastifyInstance) {
                  embedding_version AS "embeddingVersion", embedding_dimensions AS "embeddingDimensions",
                  reranker_model AS "rerankerModel", ocr_model AS "ocrModel",
                  transcribe_model AS "transcribeModel", is_default AS "isDefault",
-                 (encrypted_api_key IS NOT NULL AND encrypted_api_key <> '') AS "hasApiKey"`,
+                 (encrypted_api_key IS NOT NULL AND encrypted_api_key <> '') AS "hasApiKey"
+       ), activation AS (
+         INSERT INTO privacy_policies (owner_id, local_first)
+         SELECT $1, false FROM saved
+         WHERE $13 AND "isDefault" AND provider <> 'none' AND model <> ''
+           AND ("hasApiKey" OR NOT $14)
+         ON CONFLICT (owner_id) DO NOTHING
+       )
+       SELECT * FROM saved`,
       [
         user.id, providerName, baseUrl, input.model ?? null,
         embeddingModel, embeddingVersion, embeddingDimensions, input.rerankerModel ?? null,
         input.ocrModel ?? null, input.transcribeModel ?? null,
-        encryptedApiKey, input.isDefault
+        encryptedApiKey, input.isDefault, input.enableProvider, requiresKey
       ]
     );
     if (input.isDefault) {
@@ -2266,7 +2279,7 @@ export async function registerRoutes(app: FastifyInstance) {
       );
       reembeddingQueued = queued.rowCount ?? 0;
     }
-    return { provider: result.rows[0], reembeddingQueued };
+    return { provider: result.rows[0], reembeddingQueued, requiresKey, ...await getPrivacySettings(user.id) };
   });
 
   app.delete('/api/v1/settings/providers/:provider', async (request, reply) => {
@@ -2279,8 +2292,10 @@ export async function registerRoutes(app: FastifyInstance) {
 
   app.get('/api/v1/settings/providers/active', async (request) => {
     const user = await requireSessionUser(request);
-    const setting = await getProviderConfig(user.id);
+    const { setting, localReason } = await getChatSettings(user.id);
+    if (!setting) return { localReason };
     return {
+      localReason,
       provider: setting.provider,
       model: setting.chatModel,
       embeddingModel: setting.embeddingModel,
@@ -2294,12 +2309,13 @@ export async function registerRoutes(app: FastifyInstance) {
 
   app.get('/api/v1/settings/privacy', async (request) => {
     const user = await requireSessionUser(request);
-    const policy = await getPrivacyPolicy(user.id);
+    const { policy, hasSavedPolicy } = await getPrivacySettings(user.id);
     return {
       policy,
+      hasSavedPolicy,
       visiblePolicy: {
         cloudProcessing: policy.cloudAllowed ? 'allowed by policy' : 'disabled',
-        defaultChannel: policy.localFirst ? 'local' : 'provider',
+        defaultChannel: policy.localFirst || !policy.cloudAllowed ? 'local' : 'provider',
         sensitiveContent: policy.cloudContentScope === 'all' ? 'allowed' : 'local only'
       }
     };

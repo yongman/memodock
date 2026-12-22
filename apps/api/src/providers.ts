@@ -63,6 +63,10 @@ function serverEndpoint(provider: ProviderName) {
   return config.AI_BASE_URL || null;
 }
 
+export function requiresProviderKey(provider: ProviderName, baseUrl: string | null) {
+  return !baseUrl && !serverEndpoint(provider) && (provider === 'openai-compatible' || provider === 'anthropic');
+}
+
 export function validateProviderBaseUrl(provider: ProviderName, baseUrl?: string | null) {
   const endpoint = baseUrl ?? serverEndpoint(provider);
   if (endpoint) return assertProviderUrlSafe(endpoint, provider);

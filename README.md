@@ -55,7 +55,9 @@ The [setup script](scripts/init-env.mjs) creates a private `.env` from [.env.exa
 
 For OpenAI-compatible and custom providers, enter any HTTP or HTTPS base URL reachable by the API. No host or port approval is required. See the [LAN example](deploy/README.md#trusted-lan-model-services).
 
-Under **Settings**, select a provider in **Appearance & AI**. Your choice overrides the server default. In **Privacy settings**, local-first mode keeps Q&A, evaluations and vector indexing on your MemoDock server. With cloud processing enabled and local-first off, `standard_only` (the default) allows only standard items to reach the provider. `all` also allows sensitive items. Both scopes exclude `local_only` items from cloud processing. All items still sync to your server.
+Under **Settings → Appearance & AI**, select a provider and enter a model name. Your choice overrides the server default. If you have never saved a privacy policy, choose **Save and use model** to turn off local-first processing or **Save only** to keep it on. If you already saved a policy, enable cloud processing and turn off local-first processing under **Privacy settings** to use the provider. AI Q&A shows the configured model above the conversation and the actual model below each answer.
+
+Local-first mode keeps Q&A, evaluations and vector indexing on your MemoDock server. With cloud processing enabled and local-first off, `standard_only` (the default) allows only standard items to reach the provider. `all` also allows sensitive items. Both scopes exclude `local_only` items from cloud processing. All items still sync to your server.
 
 **For private evaluations, disable cloud processing and save the policy before starting a run.** Cloud Q&A and evaluations send the question itself along with eligible evidence. The item filter cannot redact private details you type into a question.
 

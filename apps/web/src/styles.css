@@ -2914,6 +2914,7 @@ label.icon-tool-btn:focus-within {
 
 .provider-pill {
   display: inline-flex;
+  overflow-wrap: anywhere;
   align-items: center;
   gap: 6px;
   padding: 4px 10px;
@@ -3029,6 +3030,7 @@ label.icon-tool-btn:focus-within {
 .chat-trace-meta {
   display: flex;
   flex-wrap: wrap;
+  overflow-wrap: anywhere;
   gap: 6px;
   margin-top: 7px;
   color: var(--ink-muted);

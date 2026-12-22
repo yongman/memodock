@@ -6,6 +6,51 @@ import { Icon } from '../components/Icons.js';
 import { MarkdownView } from '../components/MarkdownView.js';
 import type { ConversationSummary, Message } from '../types.js';
 
+type ChatSettings = {
+  provider?: string;
+  model?: string | null;
+  localReason: string | null;
+};
+
+function localExplanation(reason?: string | null) {
+  switch (reason) {
+    case 'local_first': return t('Local-first processing is on. Turn it off in Privacy settings to use the model.');
+    case 'cloud_disabled': return t('Cloud processing is disabled in Privacy settings.');
+    case 'missing_model': return t('Enter a model name in Settings to use this provider.');
+    case 'missing_key': return t('Enter an API key for this provider to use it in chat.');
+    case 'invalid_key': return t('The saved API key could not be read. Check encryption settings and save the key again.');
+    case 'invalid_endpoint': return t('Check the provider URL.');
+    case 'private_evidence': return t('Privacy settings exclude all matches from model requests.');
+    case 'no_evidence': return t('No matching evidence was found. The question stayed local.');
+    case 'empty_response': return t('The provider returned an empty answer. Showing local evidence.');
+    case 'provider_error': return t('The model request failed. Check the endpoint, model and API key. Showing local evidence.');
+  }
+}
+
+function AnswerTrace({ metadata }: { metadata: NonNullable<Message['processingMetadata']> }) {
+  const cloud = metadata.channel === 'cloud';
+  // Older fallback messages recorded the attempted model and scope.
+  const fallback = metadata.provider === 'local-fallback';
+  const reason = metadata.localReason ?? (fallback ? 'provider_error' : null);
+  const model = fallback ? 'local-evidence-v1' : metadata.model ?? 'local-evidence-v1';
+  return (
+    <div className="chat-trace-meta">
+      <span>{t('Channel')} {cloud ? t('Cloud') : t('Local')}</span>
+      <span>·</span>
+      <span>{t('Model')} {model}</span>
+      <span>·</span>
+      <span>{t('Scope')} {!fallback && metadata.scope === 'policy-allowed-content' ? t('Allowed by policy') : t('All matches')}</span>
+      {!fallback && metadata.excludedCount ? (
+        <>
+          <span>·</span>
+          <span>{t('Excluded for privacy: {count}', { count: metadata.excludedCount })}</span>
+        </>
+      ) : null}
+      {localExplanation(reason)}
+    </div>
+  );
+}
+
 export function AiPage({
   onOpen,
   onStatus
@@ -19,7 +64,8 @@ export function AiPage({
     t('What themes do my favorites have in common?')
   ];
 
-const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  const [settings, setSettings] = useState<ChatSettings | null>();
   const [conversationId, setConversationId] = useState<string | undefined>();
   const [messages, setMessages] = useState<Message[]>([]);
   const [question, setQuestion] = useState('');
@@ -39,6 +85,13 @@ const [conversations, setConversations] = useState<ConversationSummary[]>([]);
 
   useEffect(() => {
     void loadConversations();
+    const controller = new AbortController();
+    request('/api/v1/settings/providers/active', { signal: controller.signal })
+      .then(setSettings)
+      .catch(() => {
+        if (!controller.signal.aborted) setSettings(null);
+      });
+    return () => controller.abort();
   }, []);
 
   useEffect(() => {
@@ -99,7 +152,14 @@ const [conversations, setConversations] = useState<ConversationSummary[]>([]);
     }
   };
 
-  const lastMeta = [...messages].reverse().find((m) => m.role === 'assistant')?.processingMetadata;
+  function chatMode() {
+    if (settings === undefined) return t('Loading model…');
+    if (!settings) return t('Could not load settings');
+    if (!settings.model || !settings.provider || settings.provider === 'none') return t('Local evidence');
+    const model = `${providerLabel(settings.provider)} · ${settings.model}`;
+    return settings.localReason ? t('Local evidence · {model} inactive', { model }) : t('Configured model · {model}', { model });
+  }
+  const explanation = localExplanation(settings?.localReason);
 
   return (
     <div className="page-body ai-page">
@@ -171,10 +231,11 @@ const [conversations, setConversations] = useState<ConversationSummary[]>([]);
                 </button>
               ))}
             </div>
-            <span className="provider-pill">
+            <span className="provider-pill" role="status">
               <Icon name="shield" size={12} />
-              <span>{lastMeta?.provider ? `${providerLabel(lastMeta.provider)} · ${lastMeta.model ?? t('Local')}` : t('Local evidence')}</span>
+              <span>{chatMode()}</span>
             </span>
+            {explanation && <span className="muted small-copy">{explanation}</span>}
           </div>
 
           <div className="chat-messages">
@@ -212,19 +273,7 @@ const [conversations, setConversations] = useState<ConversationSummary[]>([]);
                   </div>
 
                   {message.role === 'assistant' && message.processingMetadata && (
-                    <div className="chat-trace-meta">
-                      <span>{t('Channel')} {message.processingMetadata.channel === 'cloud' ? t('Cloud') : t('Local')}</span>
-                      <span>·</span>
-                      <span>{t('Model')} {message.processingMetadata.model ?? 'local-evidence-v1'}</span>
-                      <span>·</span>
-                      <span>{t('Scope')} {message.processingMetadata.scope === 'policy-allowed-content' ? t('Allowed by policy') : t('All matches')}</span>
-                      {message.processingMetadata.excludedCount ? (
-                        <>
-                          <span>·</span>
-                          <span>{t('Excluded for privacy: {count}', { count: message.processingMetadata.excludedCount })}</span>
-                        </>
-                      ) : null}
-                    </div>
+                    <AnswerTrace metadata={message.processingMetadata} />
                   )}
 
                   {message.citations && message.citations.length > 0 && (

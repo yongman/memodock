@@ -28,6 +28,7 @@ export function SettingsPage({
   const [baseUrl, setBaseUrl] = useState('');
   const [model, setModel] = useState('');
   const [apiKey, setApiKey] = useState('');
+  const [savedPrivacy, setSavedPrivacy] = useState<{ policy: PrivacyPolicy; hasSavedPolicy: boolean }>();
   const [policy, setPolicy] = useState<PrivacyPolicy>({
     cloudAllowed: true,
     localFirst: true,
@@ -42,6 +43,8 @@ export function SettingsPage({
   const savedProvider = providers.find(entry => entry.provider === provider);
   const selectedSetting = savedProvider ?? (serverDefault?.provider === provider ? serverDefault : null);
   const keepKey = savedProvider?.hasApiKey && (savedProvider.baseUrl ?? '') === baseUrl.trim();
+  const canActivate = savedPrivacy?.hasSavedPolicy === false && provider !== 'none' && Boolean(model.trim());
+  const privacyBlocksChat = savedPrivacy?.hasSavedPolicy && (savedPrivacy.policy.localFirst || !savedPrivacy.policy.cloudAllowed);
 
   function selectProvider(name: string, setting?: Pick<ProviderSetting, 'baseUrl' | 'model'> | null) {
     setProvider(name);
@@ -52,7 +55,10 @@ export function SettingsPage({
 
   useEffect(() => {
     const loadFailed = (error: unknown) => onStatus(error instanceof Error ? error.message : t('Could not load settings'));
-    request('/api/v1/settings/privacy').then(data => setPolicy(data.policy)).catch(loadFailed);
+    request('/api/v1/settings/privacy').then(data => {
+      setPolicy(data.policy);
+      setSavedPrivacy(data);
+    }).catch(loadFailed);
     request('/api/v1/settings/api-tokens').then(data => setApiTokens(data.apiTokens ?? [])).catch(loadFailed);
     request('/api/v1/settings/providers')
       .then(providerData => {
@@ -66,8 +72,7 @@ export function SettingsPage({
       .catch(loadFailed);
   }, []);
 
-  const saveProvider = async (event: FormEvent) => {
-    event.preventDefault();
+  const saveProvider = async (enableProvider: boolean) => {
     if (!providerReady) return;
     setProviderReady(false);
     try {
@@ -77,6 +82,7 @@ export function SettingsPage({
           baseUrl: baseUrl.trim() || undefined,
           model: model.trim() || undefined,
           apiKey: apiKey || undefined,
+          enableProvider,
           isDefault: true
         })
       });
@@ -84,9 +90,17 @@ export function SettingsPage({
       setServerDefault(null);
       setProviders([saved.provider, ...providers.filter(entry => entry.provider !== provider)
         .map(entry => ({ ...entry, isDefault: false }))]);
-      onStatus(saved.provider.provider !== 'none' && !saved.provider.model
-        ? t('Settings saved. Chat will use local evidence until you enter a model name.')
-        : t('Model settings saved. Keys are encrypted on the server.'));
+      setSavedPrivacy({ policy: saved.policy, hasSavedPolicy: saved.hasSavedPolicy });
+      if (enableProvider) setPolicy(saved.policy);
+      if (provider !== 'none' && !saved.provider.model) {
+        onStatus(t('Settings saved. Chat will use local evidence until you enter a model name.'));
+      } else if (saved.requiresKey && !saved.provider.hasApiKey) {
+        onStatus(t('Enter an API key for this provider to use it in chat.'));
+      } else if (provider !== 'none' && (saved.policy.localFirst || !saved.policy.cloudAllowed)) {
+        onStatus(t('Provider saved. Privacy settings keep chat in local evidence mode.'));
+      } else {
+        onStatus(t('Model settings saved. Keys are encrypted on the server.'));
+      }
     } catch (error) {
       onStatus(error instanceof Error ? error.message : t('Save failed'));
     } finally {
@@ -99,6 +113,7 @@ export function SettingsPage({
     try {
       const data = await request('/api/v1/settings/privacy', { method: 'PUT', body: JSON.stringify(policy) });
       setPolicy(data.policy);
+      setSavedPrivacy({ policy: data.policy, hasSavedPolicy: true });
       onStatus(t('Privacy policy saved'));
     } catch (error) {
       onStatus(error instanceof Error ? error.message : t('Save failed'));
@@ -239,7 +254,10 @@ export function SettingsPage({
                 ))}
               </div>
             )}
-            <form onSubmit={saveProvider}>
+            <form onSubmit={event => {
+              event.preventDefault();
+              void saveProvider(false);
+            }}>
               <label>
                 {t('Provider')}
                 <select disabled={!providerReady} value={provider} onChange={(event) => {
@@ -279,10 +297,28 @@ export function SettingsPage({
                   {savedProvider?.hasApiKey && !keepKey && (
                     <p className="muted small-copy">{t('Changing the URL clears the saved key. Enter a key for the new address if needed.')}</p>
                   )}
+                  {canActivate && (
+                    <p className="muted small-copy">
+                      {t('Using the model turns off local-first processing. Q&A and evaluations send your question and matching standard items to the provider. Cloud indexing can also process standard items.')}
+                    </p>
+                  )}
+                  {privacyBlocksChat && (
+                    <p className="muted small-copy">
+                      {t('To use this model, allow cloud processing and turn off local-first processing in Privacy settings.')}
+                      {' '}<button type="button" className="secondary-button btn-sm" onClick={() => setTab('privacy')}>{t('Privacy settings')}</button>
+                    </p>
+                  )}
                 </>
               )}
               <div className="row-actions">
-                <button className="primary-button" disabled={!providerReady} type="submit">{t('Save provider settings')}</button>
+                {canActivate && (
+                  <button className="primary-button" disabled={!providerReady} type="button" onClick={() => void saveProvider(true)}>
+                    {t('Save and use model')}
+                  </button>
+                )}
+                <button className={canActivate ? 'secondary-button' : 'primary-button'} disabled={!providerReady || !savedPrivacy} type="submit">
+                  {canActivate ? t('Save only') : t('Save provider settings')}
+                </button>
               </div>
             </form>
           </section>

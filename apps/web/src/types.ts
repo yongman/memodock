@@ -64,6 +64,7 @@ export type Message = {
   citations?: Citation[];
   processingMetadata?: {
     channel?: string;
+    localReason?: string | null;
     provider?: string;
     model?: string | null;
     embeddingModel?: string;

@@ -16,20 +16,19 @@ const defaultPolicy: PrivacyPolicy = {
   defaultPrivacyClass: 'standard'
 };
 
-export async function getPrivacyPolicy(ownerId: string): Promise<PrivacyPolicy> {
-  const result = await pool.query<{
-    cloudAllowed: boolean;
-    localFirst: boolean;
-    cloudContentScope: PrivacyPolicy['cloudContentScope'];
-    defaultPrivacyClass: PrivacyClass;
-  }>(
+export async function getPrivacySettings(ownerId: string) {
+  const result = await pool.query<PrivacyPolicy>(
     `SELECT cloud_allowed AS "cloudAllowed", local_first AS "localFirst",
             cloud_content_scope AS "cloudContentScope",
             default_privacy_class AS "defaultPrivacyClass"
      FROM privacy_policies WHERE owner_id = $1`,
     [ownerId]
   );
-  return result.rows[0] ?? defaultPolicy;
+  return { policy: result.rows[0] ?? defaultPolicy, hasSavedPolicy: result.rows.length > 0 };
+}
+
+export async function getPrivacyPolicy(ownerId: string): Promise<PrivacyPolicy> {
+  return (await getPrivacySettings(ownerId)).policy;
 }
 
 export function canSendToCloud(policy: PrivacyPolicy, privacyClass: PrivacyClass) {
