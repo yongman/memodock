@@ -390,6 +390,19 @@ test('English excerpts locate stemmed body matches when the identifier is in the
   await checkEvidence('How do I install C++?', [{ id: cppId, body: cpp, position: heading.length }]);
 });
 
+test('English excerpts stem ordinary words independently of exact identifiers', { skip: !enabled }, async t => {
+  const { add, checkEvidence } = await chatFixture(t);
+  const prefix = 'The C language predates this framework. ' + '今天阳光明媚，天气晴朗。'.repeat(360);
+  const body = 'C# installation instructions for Windows developers using Visual Studio with .NET and the SDK.';
+  const id = await add('C#', prefix + body);
+  await checkEvidence('How do I install C#?', [{ id, body, position: 4360 }]);
+
+  // "install" also occurs independently of the identifier and must still match "Installation".
+  const instructions = 'Installation instructions for Linux.';
+  const cliId = await add('install-cli', prefix + instructions);
+  await checkEvidence('How do I install install-cli?', [{ id: cliId, body: instructions, position: 4360 }]);
+});
+
 test('a local hash collision cannot supply evidence or hide relevant notes', { skip: !enabled }, async t => {
   const { add, ask, evaluate, prompts } = await chatFixture(t);
   const question = '隐私探针什么时候上线？';

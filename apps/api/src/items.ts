@@ -219,14 +219,21 @@ export async function findItems(ownerId: string, input: SearchInput, requiredTer
     const additionalMatch = evidence
       ? `to_tsvector('english', i.title || ' ' || i.body) @@ plainto_tsquery('english', $${queryIndex})`
       : `(i.embedding IS NOT NULL AND (i.embedding <=> $${vectorIndex}::vector) < 0.85)`;
-    if (evidence && /[a-z]/i.test(query)) {
+    // Strip whole identifiers before stemming so C# cannot anchor a passage
+    // on a standalone C. Keep words that also occur outside an identifier.
+    const passageQuery = requiredTerms?.length
+      ? query.replace(new RegExp(evidenceIdentifier.source, 'gi'), token =>
+          requiredTerms.includes(token.toLowerCase()) ? ' ' : token)
+      : query;
+    if (evidence && /[a-z]/i.test(passageQuery)) {
+      const passageQueryIndex = passageQuery === query ? queryIndex : params.push(passageQuery);
       // The simple index preserves unstemmed forms. Check each distinct body
       // word once, since a title can supply other parts of the English query.
       passageWords = `CASE WHEN length(i.body) > 120 THEN ARRAY(
         SELECT word FROM unnest(tsvector_to_array(to_tsvector('simple', i.body))) AS word
         WHERE word ~ '[a-z]'
           AND tsvector_to_array(to_tsvector('english', word))
-              && tsvector_to_array(to_tsvector('english', $${queryIndex}))
+              && tsvector_to_array(to_tsvector('english', $${passageQueryIndex}))
       ) END AS "matchedWords",`;
     }
     conditions.push(`(
