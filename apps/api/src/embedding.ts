@@ -55,6 +55,19 @@ const genericTerms = new Set(['项目', '计划', '上线', '最近', '收藏', 
 // so splitting the question preserves names such as C++, C# and order-123.
 export const evidenceIdentifier = /([a-z0-9_+#]+(?:[./-][a-z0-9_+#]+)*)/;
 
+// Stemming can collapse C++ and C# into the same lexeme. Require complete
+// identifiers but leave ordinary English words to full-text search.
+export function questionIdentifiers(question: string, terms: string[]) {
+  const identifiers = new Set(terms.filter(term => evidenceIdentifier.test(term)));
+  const keyword = question.replace(/[?？]$/, '');
+  for (const token of keyword.match(new RegExp(evidenceIdentifier.source, 'gi')) ?? []) {
+    const code = /[0-9_+#./-]/.test(token) && /[a-z0-9]/i.test(token);
+    const acronym = /^[A-Z]+$/.test(token) && token !== 'A' && token !== 'I';
+    if (token === keyword || code || acronym) identifiers.add(token.toLowerCase());
+  }
+  return [...identifiers];
+}
+
 // Postgres simple text search and local-hash can both treat a Chinese clause as one token.
 export function chineseQuestionTerms(question: string) {
   // Keep the original search for long prompts. A prefix could omit a qualifier.

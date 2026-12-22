@@ -11,10 +11,37 @@ type Evidence = {
   privacyClass: PrivacyClass;
 };
 
+const evidenceLimit = 4_000;
+
+// The card shows 120 characters. Keep up to half of that for context before
+// the match, preferring a sentence boundary. The stored locator uses the same
+// offset as the text sent to the provider.
+export function evidencePassage(body: string, topic: RegExp | undefined, phrases: string[]) {
+  let index = -1;
+  if (topic) {
+    const match = topic.exec(body);
+    if (match) index = match.index + (match[1]?.length ?? 0);
+  } else {
+    const text = body.toLowerCase();
+    for (const phrase of phrases) {
+      index = text.indexOf(phrase);
+      if (index >= 0) break;
+    }
+  }
+
+  let position = 0;
+  if (index > 60 && body.length > 120) {
+    const context = body.slice(index - 60, index);
+    const sentence = context.split(/[\r\n。！？!?；;]|\.\s/).at(-1)!.trimStart();
+    position = index - sentence.length;
+  }
+  return { body: body.slice(position, position + evidenceLimit), position };
+}
+
 function untrustedEvidence(evidence: Evidence[]) {
   return evidence
     .map((item, index) => {
-      const excerpt = item.body.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, ' ').slice(0, 4_000);
+      const excerpt = item.body.slice(0, evidenceLimit).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, ' ');
       return [
         `[Evidence ${index + 1}]`,
         `title: ${item.title || 'Untitled'}`,

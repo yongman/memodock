@@ -119,16 +119,24 @@ export async function requireItem(ownerId: string, itemId: string, expectedType?
 
 export type SearchInput = z.infer<typeof listQuerySchema>;
 
-// The two topic prompts in AiPage ask for either kind of evidence. Limit this
-// expansion to the complete prompts so a custom question keeps its qualifiers.
-function starterTopicPattern(query: string) {
+// Share the pattern between the SQL filter and excerpt selection. The first
+// capture is the boundary before the passage. Keep JS and PostgreSQL syntax.
+const actionLabel = String.raw`(?:关键决策|决策|决定|待办事项|待办|行动项|下一步|decisions?|tasks?|todos?|action items?)[ \t]*[:：]`;
+const recordedDecision = String.raw`(?:(?:我们|我|团队|会议|大家)(?:已经|已|一致|最终)?决定(?:了)?|(?:i|we|the team) (?:have )?decided to )`;
+const taskPattern = new RegExp(
+  String.raw`(^|[\r\n。！？!?；;])[ \t]*(?:[-*+] +|[0-9]+[.)] +)?` +
+  String.raw`(?:${actionLabel}|${recordedDecision}|\[ \][ \t]+)[ \t]*[^\s。！？!?；;.,，:：]`, 'i'
+);
+const architecturePattern = /(^|[^a-z0-9_])(?:architecture|tech stack|technology choices?)(?![a-z0-9_])|架构|技术选型|技术栈/i;
+
+export function starterTopicPattern(query: string) {
   switch (query) {
     case '我最近记录了哪些关键决策或待办？':
     case 'What decisions or tasks have I recorded recently?':
-      return String.raw`决策|决定|待办|行动项|下一步[：:]|\[ \]|\m(decisions?|tasks?|todos?|action items?)\M`;
+      return taskPattern;
     case '帮我总结关于架构或技术选型的笔记':
     case 'Summarize my notes on architecture and technology choices.':
-      return String.raw`架构|技术选型|技术栈|\m(architecture|tech stack|technology choices?)\M`;
+      return architecturePattern;
   }
 }
 
@@ -173,8 +181,8 @@ export async function findItems(ownerId: string, input: SearchInput, requiredTer
   }
 
   if (topic) {
-    params.push(topic);
-    conditions.push(`(i.title || ' ' || i.body) ~* $${params.length}`);
+    params.push(topic.source);
+    conditions.push(`(i.title ~* $${params.length} OR i.body ~* $${params.length})`);
   } else if (requiredTerms?.length) {
     const text = `lower(i.title || ' ' || i.body)`;
     const identifiers = requiredTerms.filter(term => evidenceIdentifier.test(term));

@@ -3,13 +3,13 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { createHash, randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { z } from 'zod';
-import { answerWithEvidence, createConversation, getChatSettings, lineDiff } from './ai.js';
+import { answerWithEvidence, createConversation, evidencePassage, getChatSettings, lineDiff } from './ai.js';
 import { config } from './config.js';
 import { pool } from './db.js';
-import { EMBEDDING_DIMENSIONS, chineseQuestionTerms, createLocalEmbedding, evidenceIdentifier, normalizeSearchText } from './embedding.js';
+import { EMBEDDING_DIMENSIONS, chineseQuestionTerms, createLocalEmbedding, questionIdentifiers, normalizeSearchText } from './embedding.js';
 import {
   contentHash, createItem, createSyncEvent, deleteItem, embeddingForItem, findItems, itemById,
-  itemPatchSchema, itemSchema, listQuerySchema, normalizedSource, noteRequestByteLimit, requireItem, updateItem,
+  itemPatchSchema, itemSchema, listQuerySchema, normalizedSource, noteRequestByteLimit, requireItem, starterTopicPattern, updateItem,
   type SearchInput
 } from './items.js';
 import { AppError } from './errors.js';
@@ -186,20 +186,19 @@ function bodyFromRequest(request: FastifyRequest) {
 
 async function findEvidence(ownerId: string, input: SearchInput) {
   const question = input.q ?? '';
-  const terms = chineseQuestionTerms(question);
-  // Full-text search drops punctuation from identifiers, including standalone
-  // queries like C++ that do not go through Chinese segmentation.
-  const identifiers = terms.filter(term => evidenceIdentifier.test(term));
-  const keyword = question.replace(/[?？]$/, '').toLowerCase();
-  if (keyword.match(evidenceIdentifier)?.[0] === keyword) identifiers.push(keyword);
+  const query = normalizeSearchText(question);
+  const topic = starterTopicPattern(query);
+  const terms = topic ? [] : chineseQuestionTerms(question);
+  const identifiers = questionIdentifiers(question, terms);
   let rows = await findItems(ownerId, input, identifiers);
   if (!rows.length && terms.length) {
     rows = await findItems(ownerId, { ...input, q: undefined }, terms);
   }
+  const phrases = [query.toLowerCase(), ...identifiers, ...terms];
   return rows.map((item) => ({
     id: item.id as string,
     title: item.title as string,
-    body: item.body as string,
+    ...evidencePassage(item.body, topic, phrases),
     sourceUrl: item.sourceUrl as string | null,
     privacyClass: item.privacyClass as PrivacyClass
   }));
@@ -1411,7 +1410,7 @@ export async function registerRoutes(app: FastifyInstance) {
           `INSERT INTO citations (message_id, owner_id, item_id, title, excerpt, source_url, locator)
            VALUES ($1, $2, $3, $4, $5, $6, $7)
            RETURNING id, item_id AS "itemId", title, excerpt, source_url AS "sourceUrl", locator`,
-          [assistantMessage.rows[0].id, user.id, item.id, item.title ?? '', item.body.slice(0, 360), item.sourceUrl, JSON.stringify({ position: 0 })]
+          [assistantMessage.rows[0].id, user.id, item.id, item.title ?? '', item.body.slice(0, 360), item.sourceUrl, JSON.stringify({ position: item.position })]
         );
         citations.push(citation.rows[0]);
       }

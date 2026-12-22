@@ -293,8 +293,76 @@ async function chatFixture(t: test.TestContext) {
     assert.equal(detail.json().results.length, questions.length);
     return detail.json().results;
   };
-  return { add, ask, evaluate, prompts };
+  async function checkEvidence(question: string, expected: { id: string; body: string; position?: number }[]) {
+    const before = prompts.length;
+    const chat = await ask(question);
+    const afterChat = prompts.length;
+    const [evaluation] = await evaluate([question]);
+    const calls = expected.length ? 1 : 0;
+    assert.deepEqual([afterChat - before, prompts.length - afterChat], [calls, calls], question);
+    const ids = expected.map(item => item.id).sort();
+    assert.deepEqual(evaluation.retrievedItemIds.sort(), ids);
+    for (const citations of [chat.message.citations, evaluation.citations]) {
+      assert.deepEqual(citations.map((c: { itemId: string }) => c.itemId).sort(), ids);
+      for (const item of expected) {
+        const citation = citations.find((c: { itemId: string }) => c.itemId === item.id);
+        assert.equal(citation.excerpt, item.body.slice(0, 360));
+        if (citations === chat.message.citations) assert.equal(citation.locator.position, item.position ?? 0);
+      }
+    }
+    for (const prompt of prompts.slice(before)) {
+      const bodies = [...prompt.matchAll(/content begins\n([\s\S]*?)\ncontent ends/g)].map(match => match[1]);
+      assert.deepEqual(bodies.sort(), expected.map(item => item.body).sort());
+    }
+  }
+  return { add, ask, evaluate, prompts, checkEvidence };
 }
+
+const taskStarters = ['我最近记录了哪些关键决策或待办？', 'What decisions or tasks have I recorded recently?'];
+
+test('task starters require a decision or action in chat and evaluations', { skip: !enabled }, async t => {
+  const { add, checkEvidence } = await chatFixture(t);
+  await add('机器学习', '决策树是一种分类算法。');
+  await add('示例代码', 'const queue = [ ];');
+  await add('物理', '物质的密度由质量和体积决定。');
+  await add('Decision tree', 'Task scheduling algorithms and decision trees.');
+  await add('空白', '- [ ]');
+  for (const starter of taskStarters) await checkEvidence(starter, []);
+
+  const expected = [];
+  for (const body of ['我们决定下周二搬家。', '- [ ] 寄出合同', 'Decision: Launch in May.', 'TODO: Send the invitation.']) {
+    expected.push({ id: await add('会议纪要', body), body });
+  }
+  for (const starter of taskStarters) await checkEvidence(starter, expected);
+});
+
+test('English installation questions keep language identifiers in chat and evaluations', { skip: !enabled }, async t => {
+  const { add, checkEvidence } = await chatFixture(t);
+  const sharp = 'Installation instructions for Windows developers using Visual Studio with .NET and the SDK.';
+  const sharpId = await add('C#', sharp);
+  const question = 'How do I install C++?';
+  await checkEvidence(question, []);
+  const cpp = 'Install the GNU compiler toolchain.';
+  const cppId = await add('C++', cpp);
+  await checkEvidence(question, [{ id: cppId, body: cpp }]);
+  await checkEvidence('How do I install C#?', [{ id: sharpId, body: sharp }]);
+  await checkEvidence('How do I install C?', []);
+});
+
+test('late matches reach both the HTTP provider and citation previews in chat and evaluations', { skip: !enabled }, async t => {
+  const { add, checkEvidence } = await chatFixture(t);
+  const weather = '今天阳光明媚，天气晴朗。'.repeat(360);
+  const body = '待办：周五寄出合同。';
+  const id = await add('日记', weather + body);
+  for (const question of [...taskStarters, '寄出合同']) {
+    await checkEvidence(question, [{ id, body, position: weather.length }]);
+  }
+  const design = '系统架构分为客户端和服务端。' + '详细说明。'.repeat(900);
+  const designId = await add('设计', weather + design);
+  await checkEvidence('帮我总结关于架构或技术选型的笔记', [
+    { id: designId, body: design.slice(0, 4_000), position: weather.length }
+  ]);
+});
 
 test('a local hash collision cannot supply evidence or hide relevant notes', { skip: !enabled }, async t => {
   const { add, ask, evaluate, prompts } = await chatFixture(t);
