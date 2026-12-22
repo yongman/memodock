@@ -50,9 +50,10 @@ The [setup script](scripts/init-env.mjs) creates a private `.env` from [.env.exa
 | `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_BUCKET` | Compose provisions a private MinIO bucket. The application currently stores attachment bytes in PostgreSQL, with a 25 MiB limit per file. |
 | `AI_PROVIDER`, `AI_BASE_URL`, `AI_MODEL`, `AI_API_KEY` | Server defaults. Start with `none` for local evidence. See [model configuration](deploy/README.md#model-modes) for OpenAI-compatible endpoints, Anthropic and Ollama. |
 | `OLLAMA_ALLOWED_HOSTS` | Empty by default. For HTTP or private Ollama services, list exact hostnames or IPs separated by commas. Administrators can set `OLLAMA_ALLOWED_HOSTS=*` to allow any HTTP(S) host for every account using Ollama. |
-| `OPENAI_COMPATIBLE_LAN_ENDPOINTS` | [Trusted LAN services](deploy/README.md#trusted-lan-model-services) for OpenAI-compatible and custom providers. List exact private IPv4 and port pairs such as `192.168.31.2:11434`. Empty by default. |
 | `AI_REQUEST_TIMEOUT_SECONDS` | Deadline per model request, including the response body. Accepts 1–600 whole seconds and defaults to 30. Set `600` for slow Ollama cold starts. |
 | `PROVIDER_ENCRYPTION_KEY`, `API_TOKEN_SECRET` | Keep these generated server secrets stable. The first is a 64-character hex key for encrypting account provider keys. The second is used to verify API tokens. |
+
+For OpenAI-compatible and custom providers, enter any HTTP or HTTPS base URL reachable by the API. No host or port approval is required. See the [LAN example](deploy/README.md#trusted-lan-model-services).
 
 Under **Settings**, select a provider in **Appearance & AI**. Your choice overrides the server default. In **Privacy settings**, local-first mode keeps Q&A, evaluations and vector indexing on your MemoDock server. With cloud processing enabled and local-first off, `standard_only` (the default) allows only standard items to reach the provider. `all` also allows sensitive items. Both scopes exclude `local_only` items from cloud processing. All items still sync to your server.
 

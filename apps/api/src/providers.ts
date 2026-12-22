@@ -74,8 +74,9 @@ export function validateProviderBaseUrl(provider: ProviderName, baseUrl?: string
       reason: 'endpoint_required'
     });
   }
-  if (provider === 'anthropic') return assertProviderUrlSafe('https://api.anthropic.com', provider);
-  if (provider === 'openai-compatible') return assertProviderUrlSafe('https://api.openai.com', provider);
+  // Built-in service roots always require public HTTPS, even for a compatible provider.
+  if (provider === 'anthropic') return assertProviderUrlSafe('https://api.anthropic.com', 'public');
+  if (provider === 'openai-compatible') return assertProviderUrlSafe('https://api.openai.com', 'public');
   return assertProviderUrlSafe('http://localhost:11434', provider);
 }
 

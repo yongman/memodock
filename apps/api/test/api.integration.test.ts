@@ -143,14 +143,14 @@ test('API capture, idempotency, hybrid search, citations and deletion cleanup', 
     assert.equal(downloaded.headers['content-disposition']?.startsWith('attachment;'), true);
     assert.equal(downloaded.headers['x-content-type-options'], 'nosniff');
 
-    const ssrfRejected = await app.inject({
+    const compatible = await app.inject({
       method: 'PUT',
       url: '/api/v1/settings/providers/openai-compatible',
       headers: { cookie: sessionCookie, 'x-csrf-token': csrfToken },
-      payload: { baseUrl: 'http://api:4000', model: 'test' }
+      payload: { baseUrl: 'http://models:4000' }
     });
-    assert.equal(ssrfRejected.statusCode, 400);
-    assert.equal(ssrfRejected.json().error.code, 'unsafe_provider_url');
+    assert.equal(compatible.statusCode, 200);
+    assert.equal(compatible.json().provider.baseUrl, 'http://models:4000');
 
     const search = await app.inject({
       method: 'GET',

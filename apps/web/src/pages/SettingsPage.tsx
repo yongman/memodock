@@ -265,6 +265,9 @@ export function SettingsPage({
                         : 'https://api.example.com'}
                     />
                   </label>
+                  {(provider === 'openai-compatible' || provider === 'custom') && (
+                    <p className="muted small-copy">{t('Enter an HTTP or HTTPS address directly. No host or port approval is needed.')}</p>
+                  )}
                   <label>
                     {t('Model name')}
                     <input value={model} onChange={(event) => setModel(event.target.value)} placeholder={t('For example, gpt-4o-mini / claude-3-5-sonnet / qwen2.5')} />

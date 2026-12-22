@@ -50,9 +50,10 @@ Chromium 剪藏扩展通过「⚙ → 语言」单独设置。首次使用时跟
 | `S3_ACCESS_KEY_ID`、`S3_SECRET_ACCESS_KEY`、`S3_BUCKET` | Compose 初始化私有 MinIO 存储桶。应用目前将附件存入 PostgreSQL，单个文件最大 25 MiB。 |
 | `AI_PROVIDER`、`AI_BASE_URL`、`AI_MODEL`、`AI_API_KEY` | 服务端默认配置。`none` 使用本地证据模式。OpenAI 兼容接口、Anthropic、Ollama 的配置见[模型说明](deploy/README.md#model-modes)。 |
 | `OLLAMA_ALLOWED_HOSTS` | 默认留空。使用 HTTP 或内网 Ollama 服务时，按主机名或 IP 精确填写，多项用英文逗号分隔。管理员可设置 `OLLAMA_ALLOWED_HOSTS=*`，允许本实例所有账号通过 Ollama 访问任意 HTTP／HTTPS 主机。 |
-| `OPENAI_COMPATIBLE_LAN_ENDPOINTS` | 兼容 OpenAI 和自定义类型的[受信任局域网服务](deploy/README.md#trusted-lan-model-services)，默认留空。按私有 IPv4 和端口逐项填写，如 `192.168.31.2:11434`，多项用英文逗号分隔。 |
 | `AI_REQUEST_TIMEOUT_SECONDS` | 单次模型请求的超时时间，包含读取响应体。取值为 1–600 的整数，单位为秒，默认 30。Ollama 冷启动较慢时可设为 `600`。 |
 | `PROVIDER_ENCRYPTION_KEY`、`API_TOKEN_SECRET` | 妥善保留脚本生成的服务端密钥。前者用 64 个十六进制字符表示，用于加密账号的模型密钥，后者用于校验 API Token。 |
+
+选择「兼容 OpenAI」或「自定义兼容 OpenAI 的服务」后，可直接填写 API 能访问的任意 HTTP 或 HTTPS 服务地址，无需单独放行主机或端口。详见[局域网示例](deploy/README.md#trusted-lan-model-services)。
 
 在「设置 → 外观与 AI 模型」中选择服务商，账号选择优先于服务端默认值。在「隐私处理范围」中开启本地优先后，问答、评测和向量索引都在自建的知迹服务器上处理。允许云端处理且关闭本地优先时，默认的 `standard_only` 只允许向模型服务商发送标准条目，`all` 还允许发送敏感条目。两种策略都会排除 `local_only` 条目。所有条目仍会同步到自建服务器。
 

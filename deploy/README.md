@@ -49,16 +49,17 @@ Enter the service root as the base URL. OpenAI-compatible, custom and Ollama use
 
 #### Trusted LAN model services
 
-`OPENAI_COMPATIBLE_LAN_ENDPOINTS` defaults to empty. It allows **all accounts** using OpenAI-compatible or custom providers, and the `openai-compatible` server default, to reach the listed private IPv4 addresses and ports over HTTP or HTTPS. Supply comma-separated `IP:port` pairs in the existing `.env`. Only literal RFC 1918 addresses qualify. Use port `80` for implicit HTTP or `443` for implicit HTTPS. Hostnames, wildcards, CIDRs and public IPs never grant this exception. Use a dedicated model port on a trusted network because HTTP carries prompts, documents and keys in cleartext.
+Every account can enter an HTTP or HTTPS base URL for OpenAI-compatible and custom providers, including internal hosts and ports reachable from the API container. This also applies to an explicit `AI_BASE_URL` for `openai-compatible`. No host or port approval is required. Use HTTPS when possible because HTTP carries prompts, documents and keys in cleartext.
+
+When upgrading, remove `OPENAI_COMPATIBLE_LAN_ENDPOINTS` from the existing `.env` and any Compose overrides. The API ignores old values. Keep the existing secrets, project name and data volumes.
 
 `OLLAMA_ALLOWED_HOSTS` controls Ollama separately. An unset or empty value permits only public HTTPS destinations. For HTTP or private services, enter comma-separated exact hostnames or IPs without ports. For example, use `OLLAMA_ALLOWED_HOSTS=192.168.31.2` for a single NAS.
 
 To allow **every account on this instance** to use Ollama with **any HTTP or HTTPS host** reachable by the API, set `OLLAMA_ALLOWED_HOSTS=*` in the project's `.env`. This includes internal services and applies to the Ollama server default too. Only the entire value `*` enables this mode. A list containing `*` or a pattern such as `*.example.org` grants no wildcard access. HTTP sends content and keys in cleartext.
 
-This example allows any Ollama host while limiting OpenAI-compatible and custom LAN access to one NAS endpoint.
+This example enables any Ollama host and allows ten minutes for each model request.
 
 ```dotenv
-OPENAI_COMPATIBLE_LAN_ENDPOINTS=192.168.31.2:11434
 OLLAMA_ALLOWED_HOSTS=*
 AI_REQUEST_TIMEOUT_SECONDS=600
 ```
@@ -67,7 +68,7 @@ Compose passes both variables through the API environment. From the existing Com
 
 In **Settings → Appearance & AI**, select OpenAI-compatible, Custom OpenAI-compatible provider or Ollama. For this example enter `http://192.168.31.2:11434`, model `qwen4:latest` if installed, and `ollama` if a placeholder key is needed. Save and reload. The chat endpoint is `http://192.168.31.2:11434/v1/chat/completions`. Verify the `provider` field in an answer using content permitted by your privacy settings. LAN services follow the same content-sharing policy as other external providers.
 
-To check available models directly on this service, use `GET http://192.168.31.2:11434/v1/models`. Enter the model name in Settings and omit `/v1` from the base URL. Anthropic and public compatible endpoints require HTTPS. The API rechecks saved destinations on every call, including after an administrator restricts access.
+To check available models directly on this service, use `GET http://192.168.31.2:11434/v1/models`. Enter the model name in Settings and omit `/v1` from the base URL. Anthropic and the built-in OpenAI endpoint require public HTTPS. The API rechecks the base URL on every call, including any changes to the Ollama host policy.
 
 `AI_REQUEST_TIMEOUT_SECONDS` sets a server-wide deadline for each chat or embedding request, including reading the response body. It also applies to account-level providers. The default is 30 seconds. The API rejects empty values and values outside the whole-number range 1–600 at startup.
 

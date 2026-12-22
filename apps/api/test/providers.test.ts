@@ -43,7 +43,7 @@ test('provider requests use the configured deadline and a fresh signal per call'
   }
 });
 
-test('Ollama rejects redirects with a prompt or key even when all hosts are allowed', async t => {
+test('compatible providers and wildcard Ollama reject redirects with a prompt or key', async t => {
   const { createProvider } = await import('../src/providers.js');
   const { config } = await import('../src/config.js');
   const previous = config.OLLAMA_ALLOWED_HOSTS;
@@ -51,7 +51,7 @@ test('Ollama rejects redirects with a prompt or key even when all hosts are allo
   const paths: string[] = [];
   const server = createServer((request, response) => {
     paths.push(request.url ?? '');
-    if (request.url === '/v1/chat/completions') {
+    if (request.url !== '/redirected') {
       response.writeHead(307, { location: '/redirected' });
     }
     response.end('{}');
@@ -64,11 +64,14 @@ test('Ollama rejects redirects with a prompt or key even when all hosts are allo
   await once(server, 'listening');
   const address = server.address();
   assert.ok(address && typeof address === 'object');
-  const provider = createProvider({
-    provider: 'ollama', baseUrl: `http://127.0.0.1:${address.port}/v1`, apiKey: 'test-key',
-    chatModel: 'chat', embeddingModel: 'embed', embeddingVersion: '1', embeddingDimensions: 1,
-    rerankerModel: null, ocrModel: null, transcribeModel: null
-  });
-  await assert.rejects(provider.chat([{ role: 'user', content: 'test' }], 'chat'), TypeError);
-  assert.deepEqual(paths, ['/v1/chat/completions']);
+  for (const provider of ['ollama', 'openai-compatible', 'custom'] as const) {
+    const adapter = createProvider({
+      provider, baseUrl: `http://127.0.0.1:${address.port}/v1`, apiKey: 'test-key',
+      chatModel: 'chat', embeddingModel: 'embed', embeddingVersion: '1', embeddingDimensions: 1,
+      rerankerModel: null, ocrModel: null, transcribeModel: null
+    });
+    await assert.rejects(adapter.chat([{ role: 'user', content: 'test' }], 'chat'), TypeError);
+    await assert.rejects(adapter.embed('text', 'embed', '1'), TypeError);
+    assert.deepEqual(paths.splice(0), ['/v1/chat/completions', '/v1/embeddings']);
+  }
 });
