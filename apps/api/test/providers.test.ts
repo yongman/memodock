@@ -43,11 +43,11 @@ test('provider requests use the configured deadline and a fresh signal per call'
   }
 });
 
-test('the provider transport never follows redirects with a prompt or key', async t => {
+test('Ollama rejects redirects with a prompt or key even when all hosts are allowed', async t => {
   const { createProvider } = await import('../src/providers.js');
   const { config } = await import('../src/config.js');
   const previous = config.OLLAMA_ALLOWED_HOSTS;
-  config.OLLAMA_ALLOWED_HOSTS = '127.0.0.1';
+  config.OLLAMA_ALLOWED_HOSTS = '*';
   const paths: string[] = [];
   const server = createServer((request, response) => {
     paths.push(request.url ?? '');

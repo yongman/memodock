@@ -51,7 +51,7 @@ test('provider settings and requests share LAN policy and isolate account creden
   config.AI_BASE_URL = root;
   config.AI_API_KEY = 'server-secret';
   config.AI_MODEL = 'qwen4:latest';
-  config.OLLAMA_ALLOWED_HOSTS = '192.168.31.2';
+  config.OLLAMA_ALLOWED_HOSTS = '*';
   config.OPENAI_COMPATIBLE_LAN_ENDPOINTS = '';
   config.PROVIDER_ENCRYPTION_KEY = 'a'.repeat(64);
   assert.deepEqual((await list()).json(), {
@@ -66,18 +66,9 @@ test('provider settings and requests share LAN policy and isolate account creden
     if (target.endsWith('/embeddings')) return Response.json({ data: [{ embedding: [1] }] });
     return Response.json({ choices: [{ message: { content: 'answer' } }] });
   });
-  for (const provider of ['openai-compatible', 'custom']) {
-    const baseUrl = provider === 'custom' ? `${root}/proxy/v1/` : root;
-    const denied = await save(provider, { baseUrl });
-    assert.equal(denied.statusCode, 400);
-    assert.equal(denied.json().error.details.reason, 'lan_endpoint');
-    config.OPENAI_COMPATIBLE_LAN_ENDPOINTS = endpoint;
-    const secret = provider === 'custom' ? 'account-secret' : undefined;
-    const saved = await save(provider, { baseUrl, model: 'chat', apiKey: secret });
-    assert.equal(saved.statusCode, 200);
-    assert.equal((await save(provider, { baseUrl, model: 'chat' })).statusCode, 200);
+  async function checkSavedProvider(provider: string, baseUrl: string, prefix: string, secret?: string) {
     const settings = await list();
-    assert.doesNotMatch(settings.body, /server-secret|account-secret/);
+    assert.doesNotMatch(settings.body, /server-secret|account-secret|ollama-secret/);
     assert.equal(settings.json().serverDefault, null);
     assert.equal(settings.json().providers[0].baseUrl, baseUrl);
     const active = await getProviderConfig(owner.id);
@@ -86,16 +77,50 @@ test('provider settings and requests share LAN policy and isolate account creden
     const adapter = createProvider(active);
     assert.equal(await adapter.chat([], 'chat'), 'answer');
     assert.deepEqual((await adapter.embed('text', 'embed', '1')).vector, [1]);
-    const prefix = provider === 'custom' ? `${root}/proxy` : root;
     const calls = requests.mock.calls.slice(-2);
     assert.deepEqual(calls.map(call => call.arguments[0]), [`${prefix}/v1/chat/completions`, `${prefix}/v1/embeddings`]);
     assert.equal(new Headers(calls[0].arguments[1]?.headers).get('authorization'), secret ? `Bearer ${secret}` : null);
+    return adapter;
+  }
+
+  for (const provider of ['openai-compatible', 'custom']) {
+    const prefix = provider === 'custom' ? `${root}/proxy` : root;
+    const baseUrl = provider === 'custom' ? `${prefix}/v1/` : root;
+    const denied = await save(provider, { baseUrl });
+    assert.equal(denied.statusCode, 400);
+    assert.equal(denied.json().error.details.reason, 'lan_endpoint');
+    config.OPENAI_COMPATIBLE_LAN_ENDPOINTS = endpoint;
+    const secret = provider === 'custom' ? 'account-secret' : undefined;
+    const saved = await save(provider, { baseUrl, model: 'chat', apiKey: secret });
+    assert.equal(saved.statusCode, 200);
+    assert.equal((await save(provider, { baseUrl, model: 'chat' })).statusCode, 200);
+    const adapter = await checkSavedProvider(provider, baseUrl, prefix, secret);
     config.OPENAI_COMPATIBLE_LAN_ENDPOINTS = '';
     await assert.rejects(adapter.chat([], 'chat'), { code: 'unsafe_provider_url' });
   }
   assert.equal(requests.mock.callCount(), 4);
   assert.equal((await save('custom', { baseUrl: 'https://1.1.1.1' })).json().provider.hasApiKey, false);
   assert.equal((await getProviderConfig(owner.id)).apiKey, null);
+
+  for (const baseUrl of ['ftp://nas.local', 'http://user:password@nas.local', 'http://nas.local?key=secret']) {
+    const invalid = await save('ollama', { baseUrl });
+    assert.equal(invalid.statusCode, 400);
+    assert.equal(invalid.json().error.details.reason, 'invalid_url');
+  }
+  for (const { baseUrl, prefix, apiKey } of [
+    { baseUrl: root, prefix: root, apiKey: 'ollama-secret' },
+    { baseUrl: 'https://other.internal/proxy/v1/', prefix: 'https://other.internal/proxy', apiKey: undefined }
+  ]) {
+    const saved = await save('ollama', { baseUrl, model: 'chat', apiKey });
+    assert.equal(saved.statusCode, 200);
+    const adapter = await checkSavedProvider('ollama', baseUrl, prefix, apiKey);
+
+    config.OLLAMA_ALLOWED_HOSTS = 'other-host';
+    assert.equal((await save('ollama', { baseUrl })).statusCode, 400);
+    await assert.rejects(adapter.chat([], 'chat'), { details: { reason: 'ollama_host' } });
+    config.OLLAMA_ALLOWED_HOSTS = '*';
+  }
+  assert.equal(requests.mock.callCount(), 8);
   assert.equal((await save('none', {})).statusCode, 200);
   assert.equal((await list()).json().serverDefault, null);
   const local = await getProviderConfig(owner.id);
@@ -213,7 +238,7 @@ for (const cloudContentScope of ['standard_only', 'all']) {
     const owner = await register(app, 'Privacy');
     const headers = { cookie: owner.cookie, 'x-csrf-token': owner.csrfToken };
     const previousHosts = config.OLLAMA_ALLOWED_HOSTS;
-    config.OLLAMA_ALLOWED_HOSTS = '127.0.0.1';
+    config.OLLAMA_ALLOWED_HOSTS = '*';
     t.after(async () => {
       config.OLLAMA_ALLOWED_HOSTS = previousHosts;
       await pool.query('DELETE FROM users WHERE email = $1', [owner.email]);

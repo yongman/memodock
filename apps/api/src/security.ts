@@ -115,7 +115,8 @@ export function parseProviderUrl(value: string, provider: ProviderName) {
   const http = parsed.protocol === 'http:';
   if (provider === 'none') unsafeProviderUrl('The no-AI provider cannot have a network URL');
   if (provider === 'ollama') {
-    const allowed = config.OLLAMA_ALLOWED_HOSTS.split(',')
+    const hosts = config.OLLAMA_ALLOWED_HOSTS;
+    const allowed = hosts === '*' || hosts.split(',')
       .some(host => host.trim().toLowerCase().replace(/\.$/, '') === hostname);
     if (allowed) return { url: parsed, hostname, isAllowedPrivateHost: true };
     if (http) unsafeProviderUrl('HTTP Ollama URLs require an OLLAMA_ALLOWED_HOSTS entry', 'ollama_host');
