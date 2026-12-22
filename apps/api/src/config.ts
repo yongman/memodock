@@ -15,6 +15,7 @@ export const envSchema = z.object({
     .pipe(z.coerce.number<string>().int().min(1).max(600)).default(30),
   PROVIDER_ENCRYPTION_KEY: z.string().regex(/^[0-9a-fA-F]{64}$/).or(z.literal('')).default(''),
   OLLAMA_ALLOWED_HOSTS: z.string().default(''),
+  OPENAI_COMPATIBLE_LAN_ENDPOINTS: z.string().default(''),
   SESSION_COOKIE_NAME: z.string().min(1).default('memodock_session'),
   CSRF_COOKIE_NAME: z.string().min(1).default('memodock_csrf'),
   SESSION_TTL_DAYS: z.coerce.number().int().positive().default(30),

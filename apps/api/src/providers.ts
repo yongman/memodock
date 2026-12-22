@@ -6,13 +6,14 @@ import { AppError } from './errors.js';
 import { createLocalEmbedding, EMBEDDING_DIMENSIONS } from './embedding.js';
 import { canSendToCloud, getPrivacyPolicy, type PrivacyClass, type PrivacyPolicy } from './privacy.js';
 import {
-  allowedOllamaHosts,
   assertProviderUrlSafe,
   decryptProviderKey,
-  encryptProviderKey
+  encryptProviderKey,
+  lookupPublicProvider,
+  type ProviderName
 } from './security.js';
 
-export type ProviderName = 'openai-compatible' | 'anthropic' | 'ollama' | 'custom' | 'none';
+export type { ProviderName };
 export type ProviderCapability = 'chat' | 'embedding' | 'reranker' | 'ocr' | 'transcribe';
 
 export type ProviderConfig = {
@@ -57,31 +58,58 @@ function localEmbedding(input: string): EmbeddingResult {
   };
 }
 
-function providerBaseUrl(setting: ProviderConfig) {
-  if (setting.baseUrl) return setting.baseUrl.replace(/\/$/, '');
-  if (setting.provider === 'anthropic') return 'https://api.anthropic.com';
-  if (setting.provider === 'openai-compatible') return 'https://api.openai.com';
-  return 'http://localhost:11434';
+function serverEndpoint(provider: ProviderName) {
+  if (provider === 'none' || provider !== config.AI_PROVIDER) return null;
+  return config.AI_BASE_URL || null;
+}
+
+export function validateProviderBaseUrl(provider: ProviderName, baseUrl?: string | null) {
+  const endpoint = baseUrl ?? serverEndpoint(provider);
+  if (endpoint) return assertProviderUrlSafe(endpoint, provider);
+
+  // A legacy null URL could refer to a gateway. Never send that account's
+  // credentials to another provider when the configured type differs.
+  if (config.AI_BASE_URL || provider === 'custom') {
+    throw new AppError('unsafe_provider_url', 'Enter the endpoint URL for this provider', 400, {
+      reason: 'endpoint_required'
+    });
+  }
+  if (provider === 'anthropic') return assertProviderUrlSafe('https://api.anthropic.com', provider);
+  if (provider === 'openai-compatible') return assertProviderUrlSafe('https://api.openai.com', provider);
+  return assertProviderUrlSafe('http://localhost:11434', provider);
+}
+
+export function serverProviderSummary() {
+  if (config.AI_PROVIDER === 'none') return null;
+  const url = config.AI_BASE_URL ? new URL(config.AI_BASE_URL) : null;
+  // A reverse proxy path, query or userinfo may contain deployment secrets.
+  const showUrl = url && ['http:', 'https:'].includes(url.protocol)
+    && !url.username && !url.password && !url.search && !url.hash && /^\/(v1\/?)?$/.test(url.pathname);
+  return {
+    provider: config.AI_PROVIDER,
+    model: config.AI_MODEL,
+    baseUrl: showUrl ? url.origin : null
+  };
 }
 
 // Keep Node's header and body idle timers from cutting short slow model responses.
 const requestTimeoutMs = config.AI_REQUEST_TIMEOUT_SECONDS * 1_000;
-const providerDispatcher = new Agent({ headersTimeout: requestTimeoutMs, bodyTimeout: requestTimeoutMs });
+const timeouts = { headersTimeout: requestTimeoutMs, bodyTimeout: requestTimeoutMs };
+const privateDispatcher = new Agent(timeouts);
+const publicDispatcher = new Agent({ ...timeouts, connect: { lookup: lookupPublicProvider } });
 
 async function postToProvider(setting: ProviderConfig, path: string, headers: Record<string, string>, payload: object) {
-  const provider = setting.provider === 'custom' ? 'openai-compatible' : setting.provider;
-  const baseUrl = providerBaseUrl(setting);
-  await assertProviderUrlSafe(baseUrl, provider, {
-    allowedPrivateHosts: setting.provider === 'ollama' ? allowedOllamaHosts() : []
-  });
+  const { url, isAllowedPrivateHost } = await validateProviderBaseUrl(setting.provider, setting.baseUrl);
+  url.pathname = url.pathname.replace(/\/+$/, '').replace(/\/v1$/, '') + path;
   const options = {
     method: 'POST',
     headers,
     body: JSON.stringify(payload),
-    dispatcher: providerDispatcher,
+    redirect: 'error' as const,
+    dispatcher: isAllowedPrivateHost ? privateDispatcher : publicDispatcher,
     signal: AbortSignal.timeout(requestTimeoutMs)
   };
-  return fetch(`${baseUrl}${path}`, options);
+  return fetch(url.href, options);
 }
 
 class NoneProvider implements UnifiedProvider {
@@ -218,7 +246,7 @@ export async function getProviderConfig(ownerId: string): Promise<ProviderConfig
     [ownerId]
   );
   const row = result.rows[0];
-  let apiKey: string | null = row?.encryptedApiKey ?? (config.AI_API_KEY || null);
+  let apiKey = row ? row.encryptedApiKey : config.AI_API_KEY || null;
   if (row?.encryptedApiKey) {
     if (row.encryptedApiKey.startsWith('v1:')) {
       apiKey = decryptProviderKey(row.encryptedApiKey);
@@ -230,11 +258,12 @@ export async function getProviderConfig(ownerId: string): Promise<ProviderConfig
       );
     }
   }
+  const provider = row?.provider ?? config.AI_PROVIDER;
   return {
-    provider: row?.provider ?? config.AI_PROVIDER,
-    baseUrl: row?.baseUrl ?? (config.AI_BASE_URL || null),
+    provider,
+    baseUrl: row?.baseUrl ?? serverEndpoint(provider),
     apiKey,
-    chatModel: row?.model ?? (config.AI_MODEL || null),
+    chatModel: row ? row.model : config.AI_MODEL || null,
     embeddingModel: row?.embeddingModel ?? 'local-hash',
     embeddingVersion: row?.embeddingVersion ?? '1',
     embeddingDimensions: row?.embeddingDimensions ?? EMBEDDING_DIMENSIONS,

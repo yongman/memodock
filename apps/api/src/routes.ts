@@ -13,8 +13,6 @@ import {
 } from './items.js';
 import { AppError } from './errors.js';
 import {
-  allowedOllamaHosts,
-  assertProviderUrlSafe,
   createCsrfToken,
   csrfTokensMatch,
   encryptProviderKey,
@@ -24,7 +22,7 @@ import {
 } from './security.js';
 import { createSession, destroySession, hashPassword, requireSessionUser, requireUser, verifyPassword } from './auth.js';
 import { getPrivacyPolicy, normalizePrivacyClass, type PrivacyClass } from './privacy.js';
-import { getProviderConfig, providerFingerprint } from './providers.js';
+import { getProviderConfig, providerFingerprint, serverProviderSummary, validateProviderBaseUrl } from './providers.js';
 import {
   applySiteTemplate,
   contentHash as mediaContentHash,
@@ -2158,10 +2156,10 @@ export async function registerRoutes(app: FastifyInstance) {
               transcribe_model AS "transcribeModel", is_default AS "isDefault",
               (encrypted_api_key IS NOT NULL AND encrypted_api_key <> '') AS "hasApiKey",
               updated_at AS "updatedAt"
-       FROM provider_settings WHERE owner_id = $1 ORDER BY is_default DESC, provider`,
+       FROM provider_settings WHERE owner_id = $1 ORDER BY is_default DESC, updated_at DESC`,
       [user.id]
     );
-    return { providers: result.rows };
+    return { providers: result.rows, serverDefault: result.rows.length ? null : serverProviderSummary() };
   });
 
   app.put('/api/v1/settings/providers/:provider', async (request) => {
@@ -2169,7 +2167,7 @@ export async function registerRoutes(app: FastifyInstance) {
     const { provider } = request.params as { provider: string };
     const providerName = z.enum(['openai-compatible', 'anthropic', 'ollama', 'custom', 'none']).parse(provider);
     const input = z.object({
-      baseUrl: z.string().url().optional(),
+      baseUrl: z.string().trim().min(1).optional(),
       model: z.string().trim().max(200).optional(),
       embeddingModel: z.string().trim().max(200).optional(),
       embeddingVersion: z.string().trim().max(80).optional(),
@@ -2188,22 +2186,29 @@ export async function registerRoutes(app: FastifyInstance) {
       );
     }
     const previous = await pool.query<{
+      baseUrl: string | null;
       embeddingModel: string | null;
       embeddingVersion: string | null;
       embeddingDimensions: number | null;
     }>(
-      `SELECT embedding_model AS "embeddingModel", embedding_version AS "embeddingVersion",
+      `SELECT base_url AS "baseUrl", embedding_model AS "embeddingModel", embedding_version AS "embeddingVersion",
               embedding_dimensions AS "embeddingDimensions"
        FROM provider_settings WHERE owner_id = $1 AND provider = $2`,
       [user.id, providerName]
     );
-    if (input.baseUrl) {
-      await assertProviderUrlSafe(
-        input.baseUrl,
-        providerName === 'custom' ? 'openai-compatible' : providerName,
-        { allowedPrivateHosts: providerName === 'ollama' ? allowedOllamaHosts() : [] }
-      );
+    const implicitGateway = providerName !== 'none' && config.AI_BASE_URL;
+    if (input.baseUrl || implicitGateway || providerName === 'custom' || providerName === 'ollama') {
+      await validateProviderBaseUrl(providerName, input.baseUrl);
     }
+    // Keep an inherited URL null so neither the list nor the save response
+    // exposes the gateway path. The chat form omits vector settings.
+    const baseUrl = input.baseUrl ?? null;
+    const previousSetting = previous.rows[0];
+    const previousEmbedding = previousSetting?.baseUrl === baseUrl && input.embeddingModel === undefined
+      ? previousSetting : undefined;
+    const embeddingModel = input.embeddingModel ?? previousEmbedding?.embeddingModel ?? 'local-hash';
+    const embeddingVersion = input.embeddingVersion ?? previousEmbedding?.embeddingVersion ?? '1';
+    const embeddingDimensions = input.embeddingDimensions ?? previousEmbedding?.embeddingDimensions ?? EMBEDDING_DIMENSIONS;
     const encryptedApiKey = input.apiKey ? encryptProviderKey(input.apiKey) : '';
     const result = await pool.query(
       `INSERT INTO provider_settings
@@ -2220,7 +2225,9 @@ export async function registerRoutes(app: FastifyInstance) {
          reranker_model = EXCLUDED.reranker_model,
          ocr_model = EXCLUDED.ocr_model,
          transcribe_model = EXCLUDED.transcribe_model,
-         encrypted_api_key = COALESCE(NULLIF(EXCLUDED.encrypted_api_key, ''), provider_settings.encrypted_api_key),
+         encrypted_api_key = COALESCE(EXCLUDED.encrypted_api_key,
+           CASE WHEN provider_settings.base_url IS NOT DISTINCT FROM EXCLUDED.base_url
+                THEN provider_settings.encrypted_api_key END),
          is_default = EXCLUDED.is_default
        RETURNING provider, base_url AS "baseUrl", model, embedding_model AS "embeddingModel",
                  embedding_version AS "embeddingVersion", embedding_dimensions AS "embeddingDimensions",
@@ -2228,9 +2235,8 @@ export async function registerRoutes(app: FastifyInstance) {
                  transcribe_model AS "transcribeModel", is_default AS "isDefault",
                  (encrypted_api_key IS NOT NULL AND encrypted_api_key <> '') AS "hasApiKey"`,
       [
-        user.id, providerName, input.baseUrl ?? null, input.model ?? null,
-        input.embeddingModel ?? 'local-hash', input.embeddingVersion ?? '1',
-        input.embeddingDimensions ?? EMBEDDING_DIMENSIONS, input.rerankerModel ?? null,
+        user.id, providerName, baseUrl, input.model ?? null,
+        embeddingModel, embeddingVersion, embeddingDimensions, input.rerankerModel ?? null,
         input.ocrModel ?? null, input.transcribeModel ?? null,
         encryptedApiKey, input.isDefault
       ]
@@ -2238,11 +2244,11 @@ export async function registerRoutes(app: FastifyInstance) {
     if (input.isDefault) {
       await pool.query(`UPDATE provider_settings SET is_default = false WHERE owner_id = $1 AND provider <> $2`, [user.id, providerName]);
     }
-    const changedEmbedding = previous.rows[0]
+    const changedEmbedding = previousSetting
       && (
-        previous.rows[0].embeddingModel !== (input.embeddingModel ?? 'local-hash')
-        || previous.rows[0].embeddingVersion !== (input.embeddingVersion ?? '1')
-        || previous.rows[0].embeddingDimensions !== (input.embeddingDimensions ?? EMBEDDING_DIMENSIONS)
+        previousSetting.embeddingModel !== embeddingModel
+        || previousSetting.embeddingVersion !== embeddingVersion
+        || previousSetting.embeddingDimensions !== embeddingDimensions
       );
     let reembeddingQueued = 0;
     if (changedEmbedding) {

@@ -34,7 +34,9 @@ Volumes `postgres-data` and `minio-data` persist across `docker compose down`. `
 
 ### Model modes
 
-Server environment fallback is used only when an account has **no** saved provider row. An explicit per-user setting, even `none`, overrides it. `AI_PROVIDER=none` is not a global cloud-policy kill switch; remove/disable saved cloud settings too when enforcing local-only operation.
+Accounts without saved settings use the server provider, model, endpoint and key. A personal setting overrides the provider, model and key, including an explicit choice of `none`. Use the account privacy policy to control external processing.
+
+An empty personal URL keeps the server's `AI_BASE_URL` for the same provider type. This includes existing accounts and model-only edits when Settings hides a gateway path. The URL stays empty in the account record and follows the server configuration. To pin a specific endpoint, enter its full base URL. If `AI_BASE_URL` is set for a different provider type, enter an explicit URL before saving or calling the provider. Custom providers always require a URL. With `AI_BASE_URL` empty, OpenAI-compatible and Anthropic use their built-in public roots and Ollama uses `http://localhost:11434` subject to its allowlist.
 
 | Mode | `AI_PROVIDER` | `AI_BASE_URL` | `AI_MODEL` | `AI_API_KEY` |
 | --- | --- | --- | --- | --- |
@@ -43,13 +45,31 @@ Server environment fallback is used only when an account has **no** saved provid
 | Anthropic | `anthropic` | `https://api.anthropic.com` | available Claude model | required |
 | Ollama | `ollama` | `http://<reachable-host>:11434` | installed local model | usually empty |
 
-Base URLs exclude `/v1`: adapters append `/v1/chat/completions` or `/v1/messages`. `localhost` from the API container means the container itself, not your laptop. Use a reachable host/LAN IP for Ollama; do not expose an unauthenticated Ollama port publicly. Non-`none` environment modes fail startup with field errors when the model is missing; Anthropic also requires its key. None mode uses deterministic local retrieval plus evidence excerpts; it is not a learned semantic model and not a full external generation quality benchmark. External calls were **not** tested with paid credentials.
+Enter the service root as the base URL. OpenAI-compatible, custom and Ollama use `/v1/chat/completions` and `/v1/embeddings`. Anthropic uses `/v1/messages`. A trailing `/v1` or `/v1/` is accepted once, including after a proxy prefix such as `/models`. Use the final endpoint directly. The API rejects redirects, embedded credentials, query strings and fragments. `localhost` inside the API container refers to that container. Environment providers other than `none` require a model at startup. Anthropic also requires its key.
+
+#### Trusted LAN model services
+
+`OPENAI_COMPATIBLE_LAN_ENDPOINTS` defaults to empty. It allows **all accounts** using OpenAI-compatible or custom providers, and the `openai-compatible` server default, to reach the listed private IPv4 addresses and ports over HTTP or HTTPS. Supply comma-separated `IP:port` pairs in the existing `.env`. Only literal RFC 1918 addresses qualify. Use port `80` for implicit HTTP or `443` for implicit HTTPS. Hostnames, wildcards, CIDRs and public IPs never grant this exception. Use a dedicated model port on a trusted network because HTTP carries prompts, documents and keys in cleartext.
+
+For a NAS running Ollama on a private address, keep the existing Ollama settings and add the compatible endpoint to enable both adapters.
+
+```dotenv
+OPENAI_COMPATIBLE_LAN_ENDPOINTS=192.168.31.2:11434
+OLLAMA_ALLOWED_HOSTS=192.168.31.2
+AI_REQUEST_TIMEOUT_SECONDS=600
+```
+
+Compose passes both lists through the API environment. From the existing Compose project directory, run `docker compose up -d --build api web` with the same project name and environment file used for deployment. For an environment-only update on the new version, recreate the API with `docker compose up -d --no-deps --force-recreate api`.
+
+In **Settings → Appearance & AI**, select OpenAI-compatible, Custom OpenAI-compatible provider or Ollama. For this example enter `http://192.168.31.2:11434`, model `qwen4:latest` if installed, and `ollama` if a placeholder key is needed. Save and reload. The chat endpoint is `http://192.168.31.2:11434/v1/chat/completions`. Verify the `provider` field in an answer using content permitted by your privacy settings. LAN services follow the same content-sharing policy as other external providers.
+
+Ollama retains its separate `OLLAMA_ALLOWED_HOSTS` list of exact hostnames or IPs without ports. Anthropic and public compatible endpoints require HTTPS. The API checks the destination again on each call, so removing a LAN entry also blocks previously saved settings after the API reloads.
 
 `AI_REQUEST_TIMEOUT_SECONDS` sets a server-wide deadline for each chat or embedding request, including reading the response body. It also applies to account-level providers. The default is 30 seconds. The API rejects empty values and values outside the whole-number range 1–600 at startup.
 
 For slow Ollama cold starts, set `AI_REQUEST_TIMEOUT_SECONDS=600` in `.env` and list the exact host from `AI_BASE_URL` in `OLLAMA_ALLOWED_HOSTS`. When upgrading, rebuild both API and Web images. The bundled Nginx proxy allows 630 seconds between upstream reads to cover one maximum-length model call plus retrieval and storage. Allow at least that much time in any outer reverse proxy. Check `provider` on the `/api/v1/ai/ask` response because a timeout can return HTTP 200 with `local-fallback`.
 
-Settings UI/API supports per-user providers. Keys are never returned to Web and are stored as AES-256-GCM ciphertext. Set `PROVIDER_ENCRYPTION_KEY` before using per-user keys. Existing pre-hardening plaintext rows are re-encrypted on first use when the key is configured. Without the key, provider use fails closed and the key is not sent.
+Settings shows the server provider and model when an account has no saved provider. Only simple service origins are displayed for server defaults. Enter a personal key when required. Leaving the key blank retains an existing account key only for the same provider and unchanged base URL. Changing the URL clears the old key. A blank model name keeps chat in local evidence mode. Keys are never returned to Web and are stored as AES-256-GCM ciphertext. Set `PROVIDER_ENCRYPTION_KEY` before using per-user keys. Existing pre-hardening plaintext rows are re-encrypted on first use when the key is configured. Without the key, provider use fails closed and the key is not sent.
 
 ### Extension and Android clients
 

@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
+import { promises as dns } from 'node:dns';
+import { answerWithEvidence } from '../src/ai.js';
 import { buildApp } from '../src/server.js';
 import { pool } from '../src/db.js';
 import { config } from '../src/config.js';
 import { EMBEDDING_DIMENSIONS } from '../src/embedding.js';
+import { createEmbeddingForProvider, createProvider, getProviderConfig } from '../src/providers.js';
+import { encryptProviderKey } from '../src/security.js';
 
 const enabled = process.env.MEMODOCK_INTEGRATION_TESTS === '1';
 
@@ -24,7 +28,183 @@ async function register(app: Awaited<ReturnType<typeof buildApp>>, displayName: 
     payload: { email, password: 'StrongPassword123', displayName }
   });
   assert.equal(response.statusCode, 201);
-  return { email, cookie: sessionCookie(response), csrfToken: response.json().csrfToken as string };
+  return { id: response.json().user.id, email, cookie: sessionCookie(response), csrfToken: response.json().csrfToken as string };
+}
+
+test('provider settings and requests share LAN policy and isolate account credentials', { skip: !enabled }, async t => {
+  const app = await buildApp();
+  const owner = await register(app, 'LAN');
+  const original = { ...config };
+  t.after(async () => {
+    Object.assign(config, original);
+    await pool.query('DELETE FROM users WHERE email = $1', [owner.email]);
+    await app.close();
+  });
+  const headers = { cookie: owner.cookie, 'x-csrf-token': owner.csrfToken };
+  const url = '/api/v1/settings/providers';
+  const list = () => app.inject({ method: 'GET', url, headers });
+  const save = (provider: string, payload: object) =>
+    app.inject({ method: 'PUT', url: `${url}/${provider}`, headers, payload });
+  const endpoint = '192.168.31.2:11434';
+  const root = `http://${endpoint}`;
+  config.AI_PROVIDER = 'ollama';
+  config.AI_BASE_URL = root;
+  config.AI_API_KEY = 'server-secret';
+  config.AI_MODEL = 'qwen4:latest';
+  config.OLLAMA_ALLOWED_HOSTS = '192.168.31.2';
+  config.OPENAI_COMPATIBLE_LAN_ENDPOINTS = '';
+  config.PROVIDER_ENCRYPTION_KEY = 'a'.repeat(64);
+  assert.deepEqual((await list()).json(), {
+    providers: [], serverDefault: { provider: 'ollama', model: 'qwen4:latest', baseUrl: root }
+  });
+  assert.equal((await getProviderConfig(owner.id)).apiKey, 'server-secret');
+  config.AI_BASE_URL = 'https://user:password@example.org/private-path?key=server-secret';
+  assert.equal((await list()).json().serverDefault.baseUrl, null);
+  config.AI_BASE_URL = root;
+  const requests = t.mock.method(globalThis, 'fetch', async (target: string, options: RequestInit) => {
+    assert.equal(options.redirect, 'error');
+    if (target.endsWith('/embeddings')) return Response.json({ data: [{ embedding: [1] }] });
+    return Response.json({ choices: [{ message: { content: 'answer' } }] });
+  });
+  for (const provider of ['openai-compatible', 'custom']) {
+    const baseUrl = provider === 'custom' ? `${root}/proxy/v1/` : root;
+    const denied = await save(provider, { baseUrl });
+    assert.equal(denied.statusCode, 400);
+    assert.equal(denied.json().error.details.reason, 'lan_endpoint');
+    config.OPENAI_COMPATIBLE_LAN_ENDPOINTS = endpoint;
+    const secret = provider === 'custom' ? 'account-secret' : undefined;
+    const saved = await save(provider, { baseUrl, model: 'chat', apiKey: secret });
+    assert.equal(saved.statusCode, 200);
+    assert.equal((await save(provider, { baseUrl, model: 'chat' })).statusCode, 200);
+    const settings = await list();
+    assert.doesNotMatch(settings.body, /server-secret|account-secret/);
+    assert.equal(settings.json().serverDefault, null);
+    assert.equal(settings.json().providers[0].baseUrl, baseUrl);
+    const active = await getProviderConfig(owner.id);
+    assert.equal(active.provider, provider);
+    assert.equal(active.apiKey, secret ?? null);
+    const adapter = createProvider(active);
+    assert.equal(await adapter.chat([], 'chat'), 'answer');
+    assert.deepEqual((await adapter.embed('text', 'embed', '1')).vector, [1]);
+    const prefix = provider === 'custom' ? `${root}/proxy` : root;
+    const calls = requests.mock.calls.slice(-2);
+    assert.deepEqual(calls.map(call => call.arguments[0]), [`${prefix}/v1/chat/completions`, `${prefix}/v1/embeddings`]);
+    assert.equal(new Headers(calls[0].arguments[1]?.headers).get('authorization'), secret ? `Bearer ${secret}` : null);
+    config.OPENAI_COMPATIBLE_LAN_ENDPOINTS = '';
+    await assert.rejects(adapter.chat([], 'chat'), { code: 'unsafe_provider_url' });
+  }
+  assert.equal(requests.mock.callCount(), 4);
+  assert.equal((await save('custom', { baseUrl: 'https://1.1.1.1' })).json().provider.hasApiKey, false);
+  assert.equal((await getProviderConfig(owner.id)).apiKey, null);
+  assert.equal((await save('none', {})).statusCode, 200);
+  assert.equal((await list()).json().serverDefault, null);
+  const local = await getProviderConfig(owner.id);
+  assert.equal(local.provider, 'none');
+  assert.equal(local.baseUrl, null);
+  assert.equal(local.apiKey, null);
+});
+
+for (const provider of ['openai-compatible', 'anthropic'] as const) {
+  test(`${provider} keeps the hidden gateway for legacy rows and model-only saves`, { skip: !enabled }, async t => {
+    const app = await buildApp();
+    const owner = await register(app, 'Gateway');
+    const original = { ...config };
+    t.after(async () => {
+      Object.assign(config, original);
+      await pool.query('DELETE FROM users WHERE id = $1', [owner.id]);
+      await app.close();
+    });
+    const gateway = 'https://models.example.com/private-gateway';
+    config.AI_PROVIDER = provider;
+    config.AI_BASE_URL = `${gateway}/v1/`;
+    config.AI_MODEL = 'server-model';
+    config.AI_API_KEY = 'server-secret';
+    config.PROVIDER_ENCRYPTION_KEY = 'b'.repeat(64);
+    const headers = { cookie: owner.cookie, 'x-csrf-token': owner.csrfToken };
+    const url = '/api/v1/settings/providers';
+    const list = () => app.inject({ method: 'GET', url, headers });
+    const saveModel = () => app.inject({
+      method: 'PUT', url: `${url}/${provider}`, headers, payload: { model: 'edited-model' }
+    });
+    const policy = await app.inject({
+      method: 'PUT', url: '/api/v1/settings/privacy', headers,
+      payload: { cloudAllowed: true, localFirst: false, cloudContentScope: 'standard_only', defaultPrivacyClass: 'standard' }
+    });
+    assert.equal(policy.statusCode, 200);
+    t.mock.method(dns, 'lookup', async () => [{ address: '1.1.1.1', family: 4 }]);
+    const calls: Array<{ target: string; key: string | null; model: string }> = [];
+    t.mock.method(globalThis, 'fetch', async (target: string, options: RequestInit) => {
+      const requestHeaders = new Headers(options.headers);
+      const key = requestHeaders.get('authorization') ?? requestHeaders.get('x-api-key');
+      calls.push({ target, key, model: JSON.parse(String(options.body)).model });
+      if (target.endsWith('/embeddings')) return Response.json({ data: [{ embedding: [1] }] });
+      if (target.endsWith('/messages')) return Response.json({ content: [{ text: 'answer' }] });
+      return Response.json({ choices: [{ message: { content: 'answer' } }] });
+    });
+    const ask = () => answerWithEvidence(owner.id, 'fixture', [
+      { id: 'item', title: 'fixture', body: 'text', privacyClass: 'standard' }
+    ]);
+    const embed = () => createEmbeddingForProvider(owner.id, 'text', 'standard');
+    const chatTarget = `${gateway}/v1/${provider === 'anthropic' ? 'messages' : 'chat/completions'}`;
+    const key = provider === 'anthropic' ? 'account-key' : 'Bearer account-key';
+    const hidden = /private-gateway|server-secret|account-key/;
+    const defaults = await list();
+    assert.equal(defaults.json().serverDefault.baseUrl, null);
+    assert.doesNotMatch(defaults.body, hidden);
+
+    // Before the upgrade a missing account URL meant the configured gateway.
+    await pool.query(
+      `INSERT INTO provider_settings (owner_id, provider, model, encrypted_api_key, embedding_model, is_default)
+       VALUES ($1, $2, 'old-model', $3, 'embed', true)`, [owner.id, provider, encryptProviderKey('account-key')]
+    );
+    for (const model of ['old-model', 'edited-model']) {
+      if (model === 'edited-model') {
+        const saved = await saveModel();
+        assert.equal(saved.statusCode, 200);
+        assert.doesNotMatch(saved.body, hidden);
+      }
+      assert.doesNotMatch((await list()).body, hidden);
+      assert.equal((await ask()).provider, provider);
+      assert.deepEqual(calls.shift(), { target: chatTarget, key, model });
+      if (provider === 'openai-compatible') {
+        assert.equal((await embed()).channel, 'cloud');
+        assert.deepEqual(calls.shift(), { target: `${gateway}/v1/embeddings`, key, model: 'embed' });
+      }
+    }
+
+    config.AI_BASE_URL = 'http://192.168.31.2:11434/private-gateway';
+    config.OPENAI_COMPATIBLE_LAN_ENDPOINTS = '';
+    assert.equal((await saveModel()).statusCode, 400);
+    assert.equal((await ask()).provider, 'local-fallback');
+    assert.equal((await embed()).channel, 'local');
+    assert.deepEqual(calls, []);
+
+    config.AI_BASE_URL = gateway;
+    config.AI_PROVIDER = provider === 'anthropic' ? 'openai-compatible' : 'anthropic';
+    const ambiguous = await saveModel();
+    assert.equal(ambiguous.statusCode, 400);
+    assert.equal(ambiguous.json().error.details.reason, 'endpoint_required');
+    assert.equal((await ask()).provider, 'local-fallback');
+    assert.equal((await embed()).channel, 'local');
+    assert.deepEqual(calls, []);
+
+    // A fresh account can edit just the model without inheriting the server key.
+    config.AI_PROVIDER = provider;
+    await pool.query('DELETE FROM provider_settings WHERE owner_id = $1', [owner.id]);
+    const saved = await saveModel();
+    assert.equal(saved.statusCode, 200);
+    assert.doesNotMatch(saved.body, hidden);
+    assert.doesNotMatch((await list()).body, hidden);
+    assert.equal((await getProviderConfig(owner.id)).apiKey, null);
+    assert.equal((await ask()).provider, provider);
+    assert.deepEqual(calls.shift(), { target: chatTarget, model: 'edited-model', key: provider === 'anthropic' ? '' : null });
+    if (provider === 'openai-compatible') {
+      const adapter = createProvider(await getProviderConfig(owner.id));
+      await adapter.embed('text', 'embed', '1');
+      assert.deepEqual(calls.shift(), { target: `${gateway}/v1/embeddings`, key: null, model: 'embed' });
+    }
+    assert.deepEqual(calls, []);
+  });
 }
 
 for (const cloudContentScope of ['standard_only', 'all']) {

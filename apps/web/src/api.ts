@@ -32,7 +32,7 @@ export async function request(path: string, options: RequestInit = {}) {
     throw requestError(response.status);
   });
   if (data?.csrfToken) csrfToken = data.csrfToken;
-  if (!response.ok) throw requestError(response.status, data?.error?.code);
+  if (!response.ok) throw requestError(response.status, data?.error?.code, data?.error?.details?.reason);
   return data;
 }
 
