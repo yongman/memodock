@@ -55,11 +55,29 @@ const genericTerms = new Set(['项目', '计划', '上线', '最近', '收藏', 
 // so splitting the question preserves names such as C++, C# and order-123.
 export const evidenceIdentifier = /([a-z0-9_+#]+(?:[./-][a-z0-9_+#]+)*)/;
 
+// Stemming can collapse C++ and C# into the same lexeme. Require complete
+// identifiers but leave ordinary English words to full-text search.
+export function questionIdentifiers(question: string, terms: string[]) {
+  const identifiers = new Set(terms.filter(term => evidenceIdentifier.test(term)));
+  const keyword = question.replace(/[?？]$/, '');
+  for (const token of keyword.match(new RegExp(evidenceIdentifier.source, 'gi')) ?? []) {
+    const code = /[0-9_+#./-]/.test(token) && /[a-z0-9]/i.test(token);
+    const acronym = /^[A-Z]+$/.test(token) && token !== 'A' && token !== 'I';
+    if (token === keyword || code || acronym) identifiers.add(token.toLowerCase());
+  }
+  return [...identifiers];
+}
+
 // Postgres simple text search and local-hash can both treat a Chinese clause as one token.
 export function chineseQuestionTerms(question: string) {
   // Keep the original search for long prompts. A prefix could omit a qualifier.
   if (question.length > 500) return [];
-  const query = normalizeSearchText(question).toLowerCase().replace(/哪一天|哪天|几号/g, '什么时候');
+  const query = normalizeSearchText(question).toLowerCase()
+    .replace(/哪一天|哪天|几号/g, '什么时候')
+    .replace(/[这那][条篇](?=资料|笔记|记录|内容|文章)/g, '')
+    // Only collapse the auxiliary in a release or delivery question. ICU
+    // also splits nouns such as 发布会 into 发布 and 会.
+    .replace(/会在(?=(?:什么时候|何时)(?:上线|发布|发货|到达|交付))/g, '');
   if (!/\p{Script=Han}/u.test(query)) return [];
   const terms = new Set<string>();
   for (const part of query.split(evidenceIdentifier)) {
@@ -70,7 +88,6 @@ export function chineseQuestionTerms(question: string) {
     let afterWhen = false;
     for (const { segment, isWordLike } of chineseWords.segment(part)) {
       if (!isWordLike) continue;
-      // Only discard the auxiliary 会 following a date question. Keep 发布会 and 会议.
       if (!questionWords.has(segment) && !(afterWhen && segment === '会')) terms.add(segment);
       afterWhen = segment === '什么时候' || segment === '何时';
     }

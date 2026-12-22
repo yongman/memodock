@@ -119,10 +119,36 @@ export async function requireItem(ownerId: string, itemId: string, expectedType?
 
 export type SearchInput = z.infer<typeof listQuerySchema>;
 
-export async function findItems(ownerId: string, input: SearchInput, requiredTerms: string[] = []) {
+// Share the pattern between the SQL filter and excerpt selection. The first
+// capture is the boundary before the passage. Keep JS and PostgreSQL syntax.
+const actionLabel = String.raw`(?:关键决策|决策|决定|待办事项|待办|行动项|下一步|decisions?|tasks?|todos?|action items?)[ \t]*[:：]`;
+const recordedDecision = String.raw`(?:(?:我们|我|团队|会议|大家)(?:已经|已|一致|最终)?决定(?:了)?|(?:i|we|the team) (?:have )?decided to )`;
+const taskPattern = new RegExp(
+  String.raw`(^|[\r\n。！？!?；;])[ \t]*(?:[-*+] +|[0-9]+[.)] +)?` +
+  String.raw`(?:${actionLabel}|${recordedDecision}|\[ \][ \t]+)[ \t]*[^\s。！？!?；;.,，:：]`, 'i'
+);
+const architecturePattern = /(^|[^a-z0-9_])(?:architecture|tech stack|technology choices?)(?![a-z0-9_])|架构|技术选型|技术栈/i;
+
+export function starterTopicPattern(query: string) {
+  switch (query) {
+    case '我最近记录了哪些关键决策或待办？':
+    case 'What decisions or tasks have I recorded recently?':
+      return taskPattern;
+    case '帮我总结关于架构或技术选型的笔记':
+    case 'Summarize my notes on architecture and technology choices.':
+      return architecturePattern;
+  }
+}
+
+// Q&A passes its required terms even when there are no identifiers to check.
+// Library searches omit this argument and can include vector-only matches.
+export async function findItems(ownerId: string, input: SearchInput, requiredTerms?: string[]) {
   const params: unknown[] = [ownerId];
   const conditions = ['i.owner_id = $1'];
   const query = normalizeSearchText(input.q ?? '');
+  const evidence = requiredTerms !== undefined;
+  const topic = evidence && starterTopicPattern(query);
+  if (evidence && !query && !requiredTerms.length) return [];
 
   if (input.view === 'archived') conditions.push(`i.status = 'archived'`);
   else if (input.view === 'favorites') conditions.push(`i.is_favorite = true AND i.status <> 'archived'`);
@@ -154,7 +180,10 @@ export async function findItems(ownerId: string, input: SearchInput, requiredTer
     conditions.push(`i.created_at < ($${params.length}::date + interval '1 day')`);
   }
 
-  if (requiredTerms.length) {
+  if (topic) {
+    params.push(topic.source);
+    conditions.push(`(i.title ~* $${params.length} OR i.body ~* $${params.length})`);
+  } else if (requiredTerms?.length) {
     const text = `lower(i.title || ' ' || i.body)`;
     const identifiers = requiredTerms.filter(term => evidenceIdentifier.test(term));
     for (const term of requiredTerms) {
@@ -172,24 +201,54 @@ export async function findItems(ownerId: string, input: SearchInput, requiredTer
   }
 
   let score = '0::float8';
-  if (query) {
+  let passageWords = '';
+  if (query && !topic) {
     params.push(query);
     const queryIndex = params.length;
     params.push(vectorLiteral(query));
     const vectorIndex = params.length;
+    // Questions are literal text. Reserve search operators and wildcard
+    // syntax for the library search UI.
+    const textQuery = evidence
+      ? `plainto_tsquery('simple', $${queryIndex})`
+      : `websearch_to_tsquery('simple', $${queryIndex})`;
+    const literalIndex = evidence ? params.push(query.replace(/[\\%_]/g, '\\$&')) : queryIndex;
+    const pattern = `'%' || $${literalIndex} || '%'`;
+    // A local hash can rank matches, but collisions alone must never authorize
+    // sending a note to the model. English stemming also removes question words.
+    const additionalMatch = evidence
+      ? `to_tsvector('english', i.title || ' ' || i.body) @@ plainto_tsquery('english', $${queryIndex})`
+      : `(i.embedding IS NOT NULL AND (i.embedding <=> $${vectorIndex}::vector) < 0.85)`;
+    // Strip whole identifiers before stemming so C# cannot anchor a passage
+    // on a standalone C. Keep words that also occur outside an identifier.
+    const passageQuery = requiredTerms?.length
+      ? query.replace(new RegExp(evidenceIdentifier.source, 'gi'), token =>
+          requiredTerms.includes(token.toLowerCase()) ? ' ' : token)
+      : query;
+    if (evidence && /[a-z]/i.test(passageQuery)) {
+      const passageQueryIndex = passageQuery === query ? queryIndex : params.push(passageQuery);
+      // The simple index preserves unstemmed forms. Check each distinct body
+      // word once, since a title can supply other parts of the English query.
+      passageWords = `CASE WHEN length(i.body) > 120 THEN ARRAY(
+        SELECT word FROM unnest(tsvector_to_array(to_tsvector('simple', i.body))) AS word
+        WHERE word ~ '[a-z]'
+          AND tsvector_to_array(to_tsvector('english', word))
+              && tsvector_to_array(to_tsvector('english', $${passageQueryIndex}))
+      ) END AS "matchedWords",`;
+    }
     conditions.push(`(
       to_tsvector('simple', coalesce(i.title, '') || ' ' || coalesce(i.body, ''))
-        @@ websearch_to_tsquery('simple', $${queryIndex})
-      OR i.title ILIKE '%' || $${queryIndex} || '%'
-      OR i.body ILIKE '%' || $${queryIndex} || '%'
-      OR EXISTS (SELECT 1 FROM highlights hq WHERE hq.item_id = i.id AND hq.quote ILIKE '%' || $${queryIndex} || '%')
-      OR EXISTS (SELECT 1 FROM attachments aq WHERE aq.item_id = i.id AND aq.extracted_text ILIKE '%' || $${queryIndex} || '%')
-      OR (i.embedding IS NOT NULL AND (i.embedding <=> $${vectorIndex}::vector) < 0.85)
+        @@ ${textQuery}
+      OR i.title ILIKE ${pattern}
+      OR i.body ILIKE ${pattern}
+      OR EXISTS (SELECT 1 FROM highlights hq WHERE hq.item_id = i.id AND hq.quote ILIKE ${pattern})
+      OR EXISTS (SELECT 1 FROM attachments aq WHERE aq.item_id = i.id AND aq.extracted_text ILIKE ${pattern})
+      OR ${additionalMatch}
     )`);
     score = `(
       ts_rank_cd(
         to_tsvector('simple', coalesce(i.title, '') || ' ' || coalesce(i.body, '')),
-        websearch_to_tsquery('simple', $${queryIndex})
+        ${textQuery}
       ) * 0.65
       + CASE WHEN i.embedding IS NULL THEN 0 ELSE (1 - (i.embedding <=> $${vectorIndex}::vector)) * 0.35 END
     )`;
@@ -212,6 +271,7 @@ export async function findItems(ownerId: string, input: SearchInput, requiredTer
             i.index_status AS "indexStatus", i.index_error AS "indexError",
             i.created_at AS "createdAt", i.updated_at AS "updatedAt",
             ${score} AS score,
+            ${passageWords}
             COALESCE(NULLIF(substring(i.body from 1 for 360), ''), '没有正文') AS snippet,
             COALESCE((SELECT json_agg(json_build_object('id', t.id, 'name', t.name) ORDER BY t.name)
                       FROM item_tags it JOIN tags t ON t.id = it.tag_id WHERE it.item_id = i.id), '[]') AS tags,
