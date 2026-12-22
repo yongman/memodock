@@ -249,7 +249,7 @@ export function SettingsPage({
                   <option value="none">{t('No AI / local evidence')}</option>
                   <option value="openai-compatible">{t('OpenAI-compatible')}</option>
                   <option value="anthropic">Anthropic</option>
-                  <option value="ollama">{t('Ollama (local or LAN)')}</option>
+                  <option value="ollama">{providerLabel('ollama')}</option>
                   <option value="custom">{t('Custom OpenAI-compatible provider')}</option>
                 </select>
               </label>

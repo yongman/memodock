@@ -119,7 +119,7 @@ const providerUrlErrors: Record<string, Message> = {
   endpoint_required: 'Enter the endpoint URL for this provider.',
   https_required: 'This provider requires HTTPS for this address.',
   lan_endpoint: 'This LAN address is not allowed. Ask the administrator to add its IP and port to OPENAI_COMPATIBLE_LAN_ENDPOINTS.',
-  ollama_host: 'Ask the administrator to add this host to OLLAMA_ALLOWED_HOSTS.',
+  ollama_host: 'Ask the administrator to check OLLAMA_ALLOWED_HOSTS for this host.',
   private_address: 'This private address is blocked. For a compatible LAN service, use an approved private IPv4 address and port.',
   dns_failed: 'The server could not resolve the provider hostname.',
   invalid_url: 'Enter an HTTP or HTTPS base URL without credentials, query or fragment.'

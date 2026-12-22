@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { promises as dns } from 'node:dns';
 import test from 'node:test';
-import { config } from '../src/config.js';
+import { config, envSchema } from '../src/config.js';
 import {
   assertProviderUrlSafe,
   csrfTokensMatch,
@@ -45,9 +45,34 @@ test('Ollama and compatible LAN approvals are independent', (t) => {
   assert.throws(() => parseProviderUrl('http://192.168.1.20:11434', 'custom'), { details: { reason: 'lan_endpoint' } });
 });
 
+test('only a standalone star enables arbitrary Ollama hosts', t => {
+  const original = config.OLLAMA_ALLOWED_HOSTS;
+  t.after(() => { config.OLLAMA_ALLOWED_HOSTS = original; });
+  const target = 'http://model.internal:11434';
+  for (const value of [undefined, '', ' ', '*.internal', 'nas,*', '*,', ' * ', 'nas,model.internal.example']) {
+    config.OLLAMA_ALLOWED_HOSTS = envSchema.parse({ OLLAMA_ALLOWED_HOSTS: value }).OLLAMA_ALLOWED_HOSTS;
+    assert.throws(() => parseProviderUrl(target, 'ollama'), { details: { reason: 'ollama_host' } });
+    assert.throws(() => parseProviderUrl('https://model.internal', 'ollama'), { details: { reason: 'ollama_host' } });
+    assert.equal(parseProviderUrl('https://models.example.org', 'ollama').isAllowedPrivateHost, false);
+  }
+  config.OLLAMA_ALLOWED_HOSTS = 'nas, MODEL.internal. ';
+  assert.equal(parseProviderUrl(target, 'ollama').isAllowedPrivateHost, true);
+  assert.throws(() => parseProviderUrl('http://other.internal', 'ollama'), { details: { reason: 'ollama_host' } });
+
+  config.OLLAMA_ALLOWED_HOSTS = envSchema.parse({ OLLAMA_ALLOWED_HOSTS: '*' }).OLLAMA_ALLOWED_HOSTS;
+  for (const url of [target, 'https://10.0.0.5', 'http://[::1]:11434', 'http://models.example.org']) {
+    assert.equal(parseProviderUrl(url, 'ollama').isAllowedPrivateHost, true);
+  }
+  for (const url of [
+    'invalid', 'ftp://model.internal', 'http://', 'http://model.internal:0', 'http://model.internal:65536',
+    'http://user:password@model.internal', 'https://model.internal?key=value', 'http://model.internal/#fragment'
+  ]) assert.throws(() => parseProviderUrl(url, 'ollama'), { details: { reason: 'invalid_url' } }, url);
+});
+
 test('compatible exceptions require an exact RFC 1918 address and effective port', t => {
-  const original = config.OPENAI_COMPATIBLE_LAN_ENDPOINTS;
-  t.after(() => { config.OPENAI_COMPATIBLE_LAN_ENDPOINTS = original; });
+  const original = { ...config };
+  t.after(() => { Object.assign(config, original); });
+  config.OLLAMA_ALLOWED_HOSTS = '*';
   config.OPENAI_COMPATIBLE_LAN_ENDPOINTS = [
     '192.168.31.2:11434', ' 10.1.2.3:80 ', '172.31.0.4:443', '127.0.0.1:80',
     '169.254.169.254:80', '1.1.1.1:80', 'model.local:80', '*'
