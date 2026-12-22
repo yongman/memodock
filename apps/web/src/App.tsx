@@ -21,11 +21,13 @@ import { MemoriesPage } from './pages/MemoriesPage.js';
 import { LibraryPage } from './pages/LibraryPage.js';
 import { OrganizationPage } from './pages/OrganizationPage.js';
 import { SearchPage } from './pages/SearchPage.js';
-import { SettingsPage } from './pages/SettingsPage.js';
+import { SettingsPage, type SettingsTab } from './pages/SettingsPage.js';
 import { DiscoveryPage, EvaluationsPage, ReviewPage, SmartViewsPage } from './pages/WorkspacePages.js';
 import type { Item, ThemeMode, User, View } from './types.js';
 
 const mcpHash = '#settings/mcp';
+type Route = { view: View; tab?: SettingsTab };
+const mcpRoute: Route = { view: 'settings', tab: 'mcp' };
 
 function SyncIndicator({ offline }: { offline: boolean }) {
   const queued = loadQueue().length;
@@ -226,8 +228,8 @@ export function App({
   onAccountDeleted: () => void;
 }) {
   const locale = useLocale();
-  const [route, setRoute] = useState<View | 'mcp'>(() => location.hash === mcpHash ? 'mcp' : 'inbox');
-  const active = route === 'mcp' ? 'settings' : route;
+  const [route, setRoute] = useState<Route>(() => location.hash === mcpHash ? mcpRoute : { view: 'inbox' });
+  const { view: active, tab: settingsTab = 'ai' } = route;
   const [items, setItems] = useState<Item[]>(cachedItems);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [status, setStatus] = useState('');
@@ -307,25 +309,36 @@ export function App({
     };
   }, [loadItems]);
 
-  const onNavigate = useCallback((view: View | 'mcp') => {
-    if (view === 'mcp' && location.hash !== mcpHash) {
-      history.pushState(null, '', mcpHash);
-    } else if (view !== 'mcp' && location.hash === mcpHash) {
-      history.pushState({ view }, '', location.pathname + location.search);
-    }
-    setRoute(view);
+  const showRoute = useCallback((next: Route) => {
+    setRoute(next);
     setSelectedId(null);
     setMobileMenuOpen(false);
   }, []);
 
+  const onNavigate = useCallback((view: View, tab?: SettingsTab) => {
+    const next: Route = { view };
+    if (view === 'settings') next.tab = tab ?? (settingsTab === 'mcp' ? 'ai' : settingsTab);
+
+    // Only crossing the MCP deep link adds an entry. Keep its neighbors current.
+    if (next.tab === 'mcp' && location.hash !== mcpHash) {
+      history.pushState(next, '', mcpHash);
+    } else if (next.tab !== 'mcp' && location.hash === mcpHash) {
+      history.pushState(next, '', location.pathname + location.search);
+    } else {
+      history.replaceState(next, '');
+    }
+    showRoute(next);
+  }, [settingsTab, showRoute]);
+
   useEffect(() => {
-    const followHash = (event: HashChangeEvent) => {
-      if (location.hash === mcpHash) onNavigate('mcp');
-      else if (new URL(event.oldURL).hash === mcpHash) onNavigate(history.state?.view ?? 'settings');
+    const restoreRoute = (event: PopStateEvent) => {
+      if (location.hash === mcpHash) showRoute(mcpRoute);
+      else if (event.state?.view) showRoute(event.state);
+      else if (settingsTab === 'mcp') showRoute({ view: 'settings', tab: 'ai' });
     };
-    window.addEventListener('hashchange', followHash);
-    return () => window.removeEventListener('hashchange', followHash);
-  }, [onNavigate]);
+    window.addEventListener('popstate', restoreRoute);
+    return () => window.removeEventListener('popstate', restoreRoute);
+  }, [settingsTab, showRoute]);
 
   const triggerQuickCapture = useCallback(() => {
     onNavigate('inbox');
@@ -468,8 +481,8 @@ export function App({
       return (
         <SettingsPage
           user={user}
-          showMcp={route === 'mcp'}
-          onNavigate={onNavigate}
+          tab={settingsTab}
+          onSelectTab={tab => onNavigate('settings', tab)}
           theme={theme}
           onThemeChange={setTheme}
           onStatus={showStatus}
@@ -507,7 +520,7 @@ export function App({
   }, [
     locale,
     active,
-    route,
+    settingsTab,
     onNavigate,
     items,
     selectedId,
