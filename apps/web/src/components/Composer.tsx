@@ -1,3 +1,4 @@
+import { t, formatNumber } from '../i18n.js';
 import { DragEvent, FormEvent, KeyboardEvent, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { queueCapture, request, shortcutModifier } from '../api.js';
 import { captureFields, emptyDraft, updateDraftBody } from '../capture-draft.js';
@@ -28,6 +29,7 @@ export function Composer({
   const optionsId = useId();
   const fields = captureFields(draft);
   const { body, sourceUrl, type } = fields;
+  const placeholder = t('Jot down an idea, paste a link, or drop a file…');
 
   useEffect(() => {
     if (autoFocusSignal > 0) {
@@ -40,7 +42,7 @@ export function Composer({
     if (!el) return;
     el.style.height = 'auto';
     el.style.height = `${el.scrollHeight}px`;
-  }, [body]);
+  }, [body, placeholder]);
 
   const handleBodyKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (!event.nativeEvent.isComposing && (event.metaKey || event.ctrlKey) && event.key === 'Enter') {
@@ -80,7 +82,7 @@ export function Composer({
     if (saving) return;
     if (!body.trim() && !file) {
       setSaveState('error');
-      onStatus('写点内容或拖入附件后再保存');
+      onStatus(t('Add text or a file before saving.'));
       bodyInputRef.current?.focus();
       return;
     }
@@ -102,16 +104,16 @@ export function Composer({
       }
       clearDraft();
       setSaveState('saved');
-      onStatus('已保存到 Inbox');
+      onStatus(t('Saved to Inbox'));
     } catch (error) {
       if (!navigator.onLine && !file) {
         queueCapture(payload);
         clearDraft();
         setSaveState('queued');
-        onStatus('已进入离线队列，恢复网络后自动上传');
+        onStatus(t('Queued offline. Upload will resume when you reconnect.'));
       } else {
         setSaveState('error');
-        onStatus(error instanceof Error ? error.message : '保存失败');
+        onStatus(error instanceof Error ? error.message : t('Save failed'));
       }
     } finally {
       setSaving(false);
@@ -135,8 +137,8 @@ export function Composer({
             value={body}
             onChange={(event) => setDraft(updateDraftBody(draft, event.target.value))}
             onKeyDown={handleBodyKeyDown}
-            placeholder="记下灵感、粘贴链接或拖入文件…"
-            aria-label="记录正文"
+            placeholder={placeholder}
+            aria-label={t('Note body')}
             rows={1}
           />
         </div>
@@ -145,8 +147,8 @@ export function Composer({
           <div className="composer-file-pill">
             <Icon name="paperclip" size={14} />
             <span>{file.name}</span>
-            <small>{Math.max(1, Math.round(file.size / 1024))} KB</small>
-            <button type="button" onClick={() => setFile(null)} aria-label="移除附件">
+            <small>{formatNumber(Math.max(1, Math.round(file.size / 1024)))} KB</small>
+            <button type="button" onClick={() => setFile(null)} aria-label={t('Remove attachment')}>
               <Icon name="close" size={13} />
             </button>
           </div>
@@ -154,9 +156,9 @@ export function Composer({
 
         <div className="composer-footer">
           <div className="composer-footer-left">
-            <label className="icon-tool-btn" title="添加附件（或直接拖拽到卡片）">
+            <label className="icon-tool-btn" title={t('Attach a file or drop it here')}>
               <Icon name="paperclip" size={15} />
-              <span>附件</span>
+              <span>{t('Attach')}</span>
               <input
                 type="file"
                 onChange={(event) => {
@@ -173,7 +175,7 @@ export function Composer({
               aria-expanded={expanded}
               aria-controls={optionsId}
             >
-              <span>{expanded ? '收起选项' : '更多选项'}</span>
+              <span>{expanded ? t('Fewer options') : t('More options')}</span>
               <Icon name="chevron" size={15} />
             </button>
           </div>
@@ -181,17 +183,17 @@ export function Composer({
           <div className="composer-footer-right">
             <span className={`composer-status-hint ${saveState}`} role="status" aria-live="polite">
               {saving
-                ? '正在写入…'
+                ? t('Writing…')
                 : saveState === 'saved'
-                ? '已保存'
+                ? t('Saved')
                 : saveState === 'queued'
-                ? '已入离线队列'
+                ? t('Queued offline')
                 : saveState === 'error'
-                ? '保存失败'
+                ? t('Save failed')
                 : `${shortcutModifier} + Enter`}
             </span>
             <button type="submit" className="primary-button" disabled={saving}>
-              <span>{saving ? '保存中…' : '保存笔记'}</span>
+              <span>{saving ? t('Saving…') : t('Save note')}</span>
               <Icon name="arrow-up" size={15} />
             </button>
           </div>
@@ -202,12 +204,12 @@ export function Composer({
             className="composer-title"
             value={draft.title}
             onChange={(event) => setDraft({ ...draft, title: event.target.value })}
-            placeholder="标题（可选）"
-            aria-label="笔记标题"
+            placeholder={t('Title (optional)')}
+            aria-label={t('Note title')}
           />
           <div className="composer-pills">
-            <div className="segmented-mini" role="group" aria-label="内容类型">
-              {([['note', '笔记'], ['link', '链接'], ['clip', '剪藏']] as const).map(([val, lbl]) => (
+            <div className="segmented-mini" role="group" aria-label={t('Item type')}>
+              {([['note', t('Note')], ['link', t('Link')], ['clip', t('Clip')]] as const).map(([val, lbl]) => (
                 <button
                   key={val}
                   type="button"
@@ -224,11 +226,11 @@ export function Composer({
               className="compact-select"
               value={draft.contentFormat}
               onChange={(event) => setDraft({ ...draft, contentFormat: event.target.value })}
-              aria-label="内容格式"
+              aria-label={t('Format')}
             >
               <option value="markdown">Markdown</option>
-              <option value="plain">纯文本</option>
-              <option value="code">代码</option>
+              <option value="plain">{t('Plain text')}</option>
+              <option value="code">{t('Code')}</option>
             </select>
 
             <select
@@ -238,12 +240,12 @@ export function Composer({
                 const privacyClass = (event.target.value || undefined) as Item['privacyClass'];
                 setDraft({ ...draft, privacyClass });
               }}
-              aria-label="隐私范围"
+              aria-label={t('Privacy')}
             >
-              <option value="">账户默认</option>
-              <option value="standard">按策略处理</option>
-              <option value="sensitive">敏感内容</option>
-              <option value="local_only">仅本机处理</option>
+              <option value="">{t('Account default')}</option>
+              <option value="standard">{t('Apply account policy')}</option>
+              <option value="sensitive">{t('Sensitive content')}</option>
+              <option value="local_only">{t('Process locally only')}</option>
             </select>
           </div>
 
@@ -255,24 +257,24 @@ export function Composer({
               onInvalid={(event) => {
                 if (!expanded) {
                   event.preventDefault();
-                  onStatus('请展开更多选项，检查来源 URL');
+                  onStatus(t('Open More options and check the source URL.'));
                 }
               }}
-              placeholder="来源 URL（可选，便于溯源）"
+              placeholder={t('Source URL (optional)')}
               type="url"
-              aria-label="来源 URL"
+              aria-label={t('Source URL')}
             />
           </div>
           {detectedUrl && (
             <div className="composer-url-hint">
               <Icon name="link" size={13} />
-              <span>检测到链接</span>
+              <span>{t('Link detected')}</span>
               <button
                 type="button"
                 className="text-chip-action"
                 onClick={() => setDraft({ ...draft, customSource: detectedUrl, selectedType: 'link' })}
               >
-                设为来源 URL
+                {t('Use as source URL')}
               </button>
             </div>
           )}
@@ -281,7 +283,7 @@ export function Composer({
       {dragging && (
         <div className="composer-drop-mask">
           <Icon name="paperclip" size={22} />
-          <span>松开即可作为附件保存到本条笔记</span>
+          <span>{t('Drop to attach this file to the note')}</span>
         </div>
       )}
     </section>

@@ -1,3 +1,4 @@
+import { t } from '../i18n.js';
 import { KeyboardEvent } from 'react';
 import { formatRelativeDate, privacyLabel, typeLabel } from '../api.js';
 import type { Item } from '../types.js';
@@ -38,8 +39,8 @@ export function ItemCard({
     }
   };
 
-  const snippet = cleanSnippet(item.snippet || item.body || '');
-  const displayTitle = item.title || (snippet ? snippet.slice(0, 48) : '未命名笔记');
+  const snippet = cleanSnippet(item.body === '' ? '' : item.snippet || item.body || '');
+  const displayTitle = item.title || (snippet ? snippet.slice(0, 48) : t('Untitled note'));
   const showSnippet = snippet.length > 0 && snippet !== displayTitle;
   const iconName = itemTypeIcon(item.type);
 
@@ -51,7 +52,7 @@ export function ItemCard({
         onKeyDown={openWithKeyboard}
         role="button"
         tabIndex={0}
-        aria-label={`打开${displayTitle}`}
+        aria-label={t('Open {title}', { title: displayTitle })}
       >
         <span className={`type-badge type-${item.type}`}>
           <Icon name={iconName} size={15} />
@@ -81,9 +82,9 @@ export function ItemCard({
               type="button"
               className={`ghost-icon-btn ${item.isFavorite ? 'is-starred' : ''}`}
               onClick={onFavorite}
-              aria-label={item.isFavorite ? '取消收藏' : '收藏'}
+              aria-label={item.isFavorite ? t('Remove from favorites') : t('Favorite')}
               aria-pressed={item.isFavorite}
-              title={item.isFavorite ? '取消收藏' : '收藏'}
+              title={item.isFavorite ? t('Remove from favorites') : t('Favorite')}
             >
               <Icon name={item.isFavorite ? 'star-filled' : 'star'} size={15} />
             </button>
@@ -93,8 +94,8 @@ export function ItemCard({
               type="button"
               className="ghost-icon-btn"
               onClick={onArchive}
-              aria-label={item.status === 'archived' ? '移出归档' : '归档'}
-              title={item.status === 'archived' ? '移出归档' : '归档'}
+              aria-label={item.status === 'archived' ? t('Unarchive') : t('Archive')}
+              title={item.status === 'archived' ? t('Unarchive') : t('Archive')}
             >
               <Icon name="archive" size={15} />
             </button>
@@ -111,7 +112,7 @@ export function ItemCard({
       onKeyDown={openWithKeyboard}
       role="button"
       tabIndex={0}
-      aria-label={`打开${displayTitle}`}
+      aria-label={t('Open {title}', { title: displayTitle })}
     >
       <div className="item-card-top">
         <span className={`type-badge type-${item.type}`}>
@@ -127,8 +128,8 @@ export function ItemCard({
               href={item.sourceUrl}
               target="_blank"
               rel="noreferrer"
-              aria-label="打开来源链接"
-              title="打开来源"
+              aria-label={t('Open source link')}
+              title={t('Open source')}
             >
               <Icon name="arrow-up-right" size={15} />
             </a>
@@ -138,8 +139,8 @@ export function ItemCard({
               type="button"
               className="ghost-icon-btn"
               onClick={onArchive}
-              aria-label={item.status === 'archived' ? '移出归档' : '归档'}
-              title={item.status === 'archived' ? '移出归档' : '归档'}
+              aria-label={item.status === 'archived' ? t('Unarchive') : t('Archive')}
+              title={item.status === 'archived' ? t('Unarchive') : t('Archive')}
             >
               <Icon name="archive" size={15} />
             </button>
@@ -149,9 +150,9 @@ export function ItemCard({
               type="button"
               className={`ghost-icon-btn ${item.isFavorite ? 'is-starred' : ''}`}
               onClick={onFavorite}
-              aria-label={item.isFavorite ? '取消收藏' : '收藏'}
+              aria-label={item.isFavorite ? t('Remove from favorites') : t('Favorite')}
               aria-pressed={item.isFavorite}
-              title={item.isFavorite ? '取消收藏' : '收藏'}
+              title={item.isFavorite ? t('Remove from favorites') : t('Favorite')}
             >
               <Icon name={item.isFavorite ? 'star-filled' : 'star'} size={15} />
             </button>
@@ -185,14 +186,14 @@ export function ItemCard({
           className={`index-dot ${item.indexStatus === 'failed' ? 'failed' : item.indexStatus === 'indexed' ? 'indexed' : 'pending'}`}
           title={
             item.indexStatus === 'indexed'
-              ? '已完成全文与向量索引'
+              ? t('Full-text and vector indexing complete')
               : item.indexStatus === 'failed'
-              ? item.indexError ?? '索引失败'
-              : '正在建立索引'
+              ? t('Indexing failed')
+              : t('Indexing in progress')
           }
         >
           <span className="dot" />
-          {item.indexStatus === 'indexed' ? '已索引' : item.indexStatus === 'failed' ? '失败' : '索引中'}
+          {item.indexStatus === 'indexed' ? t('Indexed') : item.indexStatus === 'failed' ? t('Failed') : t('Indexing')}
         </span>
       </div>
     </article>

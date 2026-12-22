@@ -1,3 +1,5 @@
+import { t, formatNumber, useLocale } from './i18n.js';
+import { LanguageSelect } from './components/LanguageSelect.js';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   applyTheme,
@@ -23,41 +25,13 @@ import { SettingsPage } from './pages/SettingsPage.js';
 import { DiscoveryPage, EvaluationsPage, ReviewPage, SmartViewsPage } from './pages/WorkspacePages.js';
 import type { Item, ThemeMode, User, View } from './types.js';
 
-const PRIMARY_NAV: Array<[View, string, IconName]> = [
-  ['inbox', 'Inbox', 'inbox'],
-  ['all', '全部内容', 'library'],
-  ['favorites', '收藏', 'star'],
-  ['archived', '归档', 'archive']
-];
-
-const ORGANIZE_NAV: Array<[View, string, IconName]> = [
-  ['reader', '阅读队列', 'reader'],
-  ['collections', '集合', 'collection'],
-  ['tags', '标签', 'tag'],
-  ['smartViews', '智能视图', 'spark']
-];
-
-const EXPLORE_NAV: Array<[View, string, IconName]> = [
-  ['ai', 'AI 问答', 'ai'],
-  ['memories', 'Agent 记忆', 'message'],
-  ['search', '混合搜索', 'search'],
-  ['discover', '知识发现', 'discover'],
-  ['review', '复习队列', 'review']
-];
-
-const ADVANCED_NAV: Array<[View, string, IconName]> = [
-  ['templates', '站点模板', 'template'],
-  ['evaluations', 'AI 评测', 'eval'],
-  ['settings', '设置', 'settings']
-];
-
-function SyncIndicator({ offline, compact = false }: { offline: boolean; compact?: boolean }) {
+function SyncIndicator({ offline }: { offline: boolean }) {
   const queued = loadQueue().length;
   return (
-    <span className={`sync-pill ${offline ? 'offline' : ''}`} title={offline ? '离线模式：捕获将暂存本地队列' : '与服务端实时同步'}>
+    <span className={`sync-pill ${offline ? 'offline' : ''}`} title={offline ? t('Offline. Captures will be queued on this device.') : t('Syncing with the server in real time')}>
       <span className="status-dot" />
-      <span>{offline ? '离线' : compact ? '已同步' : '已同步'}</span>
-      {queued > 0 && <span className="sync-queue-count">· {queued} 待传</span>}
+      <span>{offline ? t('Offline') : t('Synced')}</span>
+      {queued > 0 && <span className="sync-queue-count">· {formatNumber(queued)} {t('pending')}</span>}
     </span>
   );
 }
@@ -81,7 +55,35 @@ function SidebarContent({
     ['templates', 'evaluations', 'settings'].includes(active)
   );
 
-  const renderNavItem = ([view, label, icon]: [View, string, IconName]) => (
+  const PRIMARY_NAV: Array<[View, string, IconName]> = [
+    ['inbox', t('Inbox'), 'inbox'],
+    ['all', t('All items'), 'library'],
+    ['favorites', t('Favorites'), 'star'],
+    ['archived', t('Archive'), 'archive']
+  ];
+
+  const ORGANIZE_NAV: Array<[View, string, IconName]> = [
+    ['reader', t('Reading queue'), 'reader'],
+    ['collections', t('Collections'), 'collection'],
+    ['tags', t('Tags'), 'tag'],
+    ['smartViews', t('Smart views'), 'spark']
+  ];
+
+  const EXPLORE_NAV: Array<[View, string, IconName]> = [
+    ['ai', t('AI Q&A'), 'ai'],
+    ['memories', t('Agent memories'), 'message'],
+    ['search', t('Hybrid search'), 'search'],
+    ['discover', t('Discover'), 'discover'],
+    ['review', t('Review queue'), 'review']
+  ];
+
+  const ADVANCED_NAV: Array<[View, string, IconName]> = [
+    ['templates', t('Site templates'), 'template'],
+    ['evaluations', t('AI evaluations'), 'eval'],
+    ['settings', t('Settings'), 'settings']
+  ];
+
+const renderNavItem = ([view, label, icon]: [View, string, IconName]) => (
     <button
       key={view}
       type="button"
@@ -99,31 +101,30 @@ function SidebarContent({
       <div className="sidebar-brand">
         <BrandLogo size={28} />
         <div className="sidebar-brand-text">
-          <strong>知迹</strong>
-          <span>MemoDock</span>
+          <strong>{t('MemoDock')}</strong>
         </div>
       </div>
 
       <button type="button" className="sidebar-capture-btn" onClick={onQuickCapture}>
         <Icon name="plus" size={15} />
-        <span>快速记录</span>
+        <span>{t('Quick capture')}</span>
         <kbd className="kbd-chip on-accent">N</kbd>
       </button>
 
       <div className="sidebar-scroll">
         <div className="sidebar-group">
-          <div className="sidebar-label">知识库</div>
-          <nav aria-label="知识库">{PRIMARY_NAV.map(renderNavItem)}</nav>
+          <div className="sidebar-label">{t('Library')}</div>
+          <nav aria-label={t('Library')}>{PRIMARY_NAV.map(renderNavItem)}</nav>
         </div>
 
         <div className="sidebar-group">
-          <div className="sidebar-label">整理与阅读</div>
-          <nav aria-label="整理与阅读">{ORGANIZE_NAV.map(renderNavItem)}</nav>
+          <div className="sidebar-label">{t('Organize & read')}</div>
+          <nav aria-label={t('Organize & read')}>{ORGANIZE_NAV.map(renderNavItem)}</nav>
         </div>
 
         <div className="sidebar-group">
-          <div className="sidebar-label">检索与回顾</div>
-          <nav aria-label="检索与回顾">{EXPLORE_NAV.map(renderNavItem)}</nav>
+          <div className="sidebar-label">{t('Search & review')}</div>
+          <nav aria-label={t('Search & review')}>{EXPLORE_NAV.map(renderNavItem)}</nav>
         </div>
 
         <div className="sidebar-group">
@@ -133,13 +134,13 @@ function SidebarContent({
             onClick={() => setShowMore((v) => !v)}
             aria-expanded={showMore}
           >
-            <span>配置与扩展</span>
+            <span>{t('Settings & tools')}</span>
             <Icon name="chevron" size={13} className={showMore ? 'rotated' : ''} />
           </button>
-          {showMore && <nav aria-label="配置与扩展">{ADVANCED_NAV.map(renderNavItem)}</nav>}
+          {showMore && <nav aria-label={t('Settings & tools')}>{ADVANCED_NAV.map(renderNavItem)}</nav>}
           {!showMore && (
-            <nav aria-label="设置快捷入口">
-              {renderNavItem(['settings', '设置', 'settings'])}
+            <nav aria-label={t('Settings shortcut')}>
+              {renderNavItem(['settings', t('Settings'), 'settings'])}
             </nav>
           )}
         </div>
@@ -157,8 +158,8 @@ function SidebarContent({
             type="button"
             className="ghost-icon-btn"
             onClick={onLogout}
-            aria-label="退出登录"
-            title="退出登录"
+            aria-label={t('Sign out')}
+            title={t('Sign out')}
           >
             <Icon name="logout" size={15} />
           </button>
@@ -171,14 +172,14 @@ function SidebarContent({
 function ShortcutsModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   if (!open) return null;
   const rows: Array<[string[], string]> = [
-    [[shortcutModifier, 'K'], '打开命令面板与即时搜索'],
-    [['N'], '快速记录一条新内容'],
-    [['/'], '聚焦全局搜索'],
-    [['J', 'K'], '在笔记列表中上下切换'],
-    [[shortcutModifier, 'Enter'], '在记录框中立即保存笔记'],
-    [[shortcutModifier, 'S'], '在详情编辑模式下保存新版本'],
-    [['Esc'], '退出编辑、关闭弹窗或详情抽屉'],
-    [['?'], '显示 / 隐藏快捷键列表']
+    [[shortcutModifier, 'K'], t('Open the command palette and search')],
+    [['N'], t('Capture a new note')],
+    [['/'], t('Focus global search')],
+    [['J', 'K'], t('Move through notes')],
+    [[shortcutModifier, 'Enter'], t('Save a note in the composer')],
+    [[shortcutModifier, 'S'], t('Save a new version while editing')],
+    [['Esc'], t('Exit editing or close the current dialog or note')],
+    [['?'], t('Show or hide keyboard shortcuts')]
   ];
   return (
     <div
@@ -188,13 +189,13 @@ function ShortcutsModal({ open, onClose }: { open: boolean; onClose: () => void 
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="shortcuts-modal" role="dialog" aria-modal="true" aria-label="键盘快捷键">
+      <div className="shortcuts-modal" role="dialog" aria-modal="true" aria-label={t('Keyboard shortcuts')}>
         <div className="shortcuts-header">
           <div>
-            <h3>键盘快捷键</h3>
-            <p className="muted small-copy">双手不离键盘，高效捕获与浏览</p>
+            <h3>{t('Keyboard shortcuts')}</h3>
+            <p className="muted small-copy">{t('Capture and browse using your keyboard')}</p>
           </div>
-          <button type="button" className="ghost-icon-btn" onClick={onClose} aria-label="关闭快捷键提示">
+          <button type="button" className="ghost-icon-btn" onClick={onClose} aria-label={t('Close shortcuts')}>
             <Icon name="close" size={17} />
           </button>
         </div>
@@ -222,6 +223,7 @@ export function App({
   onLogout: () => void;
   onAccountDeleted: () => void;
 }) {
+  const locale = useLocale();
   const [active, setActive] = useState<View>('inbox');
   const [items, setItems] = useState<Item[]>(cachedItems);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -237,6 +239,8 @@ export function App({
 
   const detailReturnFocusRef = useRef<HTMLElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => setStatus(''), [locale]);
 
   const showStatus = useCallback((message: string) => {
     setStatus(message);
@@ -272,9 +276,9 @@ export function App({
     } catch (error) {
       if (!navigator.onLine) {
         setItems(cachedItems());
-        showStatus('当前离线，已显示本地缓存内容');
+        showStatus(t('Offline. Showing cached items.'));
       } else {
-        showStatus(error instanceof Error ? error.message : '内容读取失败，请重试');
+        showStatus(error instanceof Error ? error.message : t('Could not load items. Try again.'));
       }
     } finally {
       setLoadingItems(false);
@@ -392,10 +396,10 @@ export function App({
           method: 'POST',
           body: JSON.stringify({ value: nextVal })
         });
-        showStatus(nextVal ? '已加入收藏' : '已取消收藏');
+        showStatus(nextVal ? t('Added to favorites') : t('Removed from favorites'));
       } catch (error) {
         await loadItems();
-        showStatus(error instanceof Error ? error.message : '操作失败');
+        showStatus(error instanceof Error ? error.message : t('Action failed'));
       }
     },
     [active, loadItems, showStatus]
@@ -417,10 +421,10 @@ export function App({
           method: 'POST',
           body: JSON.stringify({ archived: nextArchived })
         });
-        showStatus(nextArchived ? '已归档' : '已移回 Inbox');
+        showStatus(nextArchived ? t('Archived') : t('Moved to Inbox'));
       } catch (error) {
         await loadItems();
-        showStatus(error instanceof Error ? error.message : '操作失败');
+        showStatus(error instanceof Error ? error.message : t('Action failed'));
       }
     },
     [active, loadItems, showStatus]
@@ -459,13 +463,13 @@ export function App({
     }
 
     const hour = new Date().getHours();
-    const greeting = hour < 6 ? '夜深了' : hour < 12 ? '早安' : hour < 18 ? '午安' : '晚上好';
+    const greeting = hour < 6 ? t('Hello') : hour < 12 ? t('Good morning') : hour < 18 ? t('Good afternoon') : t('Good evening');
 
     const titles: Record<string, [string, string]> = {
-      inbox: [`${greeting}，${user.displayName}`, ''],
-      all: ['全部内容', '你的整个个人知识库，所有未删除记录按时间脉络沉淀于此。'],
-      favorites: ['收藏', '反复回看的核心观点、参考资料与精选摘录。'],
-      archived: ['归档', '已完成处理但仍保留在全文与 AI 检索中的静默档案。']
+      inbox: [t('{greeting}, {name}', { greeting, name: user.displayName }), ''],
+      all: [t('All items'), t('Browse everything in your library, ordered by date.')],
+      favorites: [t('Favorites'), t('Ideas, references, and excerpts you want to revisit.')],
+      archived: [t('Archive'), t('Archived items still appear in search and AI answers.')]
     };
     return (
       <LibraryPage
@@ -485,6 +489,7 @@ export function App({
       />
     );
   }, [
+    locale,
     active,
     items,
     selectedId,
@@ -502,11 +507,11 @@ export function App({
   ]);
 
   const themeIcon: IconName = theme === 'dark' ? 'moon' : theme === 'light' ? 'sun' : 'monitor';
-  const themeTitle = theme === 'dark' ? '深墨模式（点击切换）' : theme === 'light' ? '纸感浅色（点击切换）' : '跟随系统主题（点击切换）';
+  const themeTitle = theme === 'dark' ? t('Dark theme (click to switch)') : theme === 'light' ? t('Light theme (click to switch)') : t('System theme (click to switch)');
 
   return (
     <div className="app-shell">
-      <aside className="sidebar" aria-label="主导航">
+      <aside className="sidebar" aria-label={t('Main navigation')}>
         <SidebarContent
           active={active}
           onNavigate={onNavigate}
@@ -525,7 +530,7 @@ export function App({
             if (e.target === e.currentTarget) setMobileMenuOpen(false);
           }}
         >
-          <aside className="mobile-drawer" role="dialog" aria-modal="true" aria-label="移动端菜单">
+          <aside className="mobile-drawer" role="dialog" aria-modal="true" aria-label={t('Mobile menu')}>
             <SidebarContent
               active={active}
               onNavigate={onNavigate}
@@ -544,7 +549,7 @@ export function App({
             type="button"
             className="ghost-icon-btn mobile-menu-btn"
             onClick={() => setMobileMenuOpen(true)}
-            aria-label="打开导航菜单"
+            aria-label={t('Open navigation menu')}
           >
             <Icon name="menu" size={19} />
           </button>
@@ -553,21 +558,23 @@ export function App({
             type="button"
             className="command-trigger"
             onClick={() => setPaletteOpen(true)}
-            aria-label="打开命令面板与全局搜索"
+            aria-label={t('Open command palette and global search')}
           >
             <Icon name="search" size={15} />
-            <span>搜索笔记或执行命令…</span>
+            <span className="command-full">{t('Search notes or run a command…')}</span>
+            <span className="command-short">{t('Search')}</span>
             <kbd className="kbd-chip">{shortcutModifier} K</kbd>
           </button>
 
           <div className="header-actions">
-            <SyncIndicator offline={offline} compact />
+            <SyncIndicator offline={offline} />
+            <LanguageSelect />
             <button
               type="button"
               className="ghost-icon-btn hide-sm"
               onClick={() => setShortcutsOpen(true)}
-              aria-label="查看键盘快捷键"
-              title="键盘快捷键 (?)"
+              aria-label={t('View keyboard shortcuts')}
+              title={t('Keyboard shortcuts (?)')}
             >
               <Icon name="keyboard" size={17} />
             </button>
@@ -584,10 +591,10 @@ export function App({
               type="button"
               className={`header-ai-btn ${active === 'ai' ? 'active' : ''}`}
               onClick={() => onNavigate('ai')}
-              aria-label="打开 AI 问答"
+              aria-label={t('Open AI Q&A')}
             >
               <Icon name="ai" size={15} />
-              <span>问 AI</span>
+              <span>{t('Ask AI')}</span>
             </button>
           </div>
         </header>
@@ -620,12 +627,12 @@ export function App({
 
       <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
 
-      <nav className="mobile-nav" aria-label="移动端底部导航">
+      <nav className="mobile-nav" aria-label={t('Mobile navigation')}>
         {([
-          ['inbox', 'Inbox', 'inbox'],
-          ['search', '搜索', 'search'],
-          ['ai', 'AI 问答', 'ai'],
-          ['reader', '阅读', 'reader']
+          ['inbox', t('Inbox'), 'inbox'],
+          ['search', t('Search'), 'search'],
+          ['ai', t('AI Q&A'), 'ai'],
+          ['reader', t('Read'), 'reader']
         ] as Array<[View, string, IconName]>).map(([view, label, icon]) => (
           <button
             key={view}
@@ -646,7 +653,7 @@ export function App({
           className="toast"
           onClick={() => setStatus('')}
           role="status"
-          aria-label="关闭状态提示"
+          aria-label={t('Dismiss notification')}
         >
           <span className="toast-dot" />
           <span className="toast-text">{status}</span>

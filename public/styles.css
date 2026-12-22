@@ -29,6 +29,7 @@ button, input, textarea { font: inherit; }
 button { cursor: pointer; }
 
 .topbar {
+  flex-wrap: wrap;
   align-items: center;
   display: flex;
   justify-content: space-between;
@@ -224,4 +225,30 @@ input:focus, textarea:focus {
   h1 { font-size: clamp(2.4rem, 15vw, 4.2rem); }
   .workspace-grid { grid-template-columns: 1fr; }
   .capture-panel { padding: 1rem; }
+}
+
+#language {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: .5rem;
+  padding: .4rem;
+}
+
+.file-picker { position: relative; }
+.file-button {
+  justify-self: start;
+  border: 1px solid var(--line);
+  border-radius: .5rem;
+  padding: .6rem 1rem;
+}
+.file-picker:focus-within .file-button { outline: 2px solid currentColor; }
+#selected-files { overflow-wrap: anywhere; }
+#capture-files {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
 }

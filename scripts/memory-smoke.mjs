@@ -57,7 +57,7 @@ async function editExpandedNote(page, csrfToken) {
 
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
 try {
-  const page = await browser.newPage({ baseURL });
+  const page = await browser.newPage({ baseURL, locale: 'zh-CN' });
   page.setDefaultTimeout(10000);
   const email = `memory-${randomUUID()}@example.invalid`;
   const password = randomUUID();
@@ -88,6 +88,12 @@ try {
     await page.getByLabel('新建记忆').fill('Use concise examples');
     await click('保存记忆');
     await visible('Use concise examples');
+    const language = page.locator('.workspace-header .language-select');
+    const updated = page.locator('.memory-entry time');
+    assert.equal(await updated.innerText(), '刚刚更新');
+    await language.selectOption('en');
+    assert.equal(await updated.innerText(), 'Updated just now');
+    await language.selectOption('zh-CN');
     await click('编辑');
     await page.getByLabel('编辑记忆').fill('请使用简体中文');
     await click('保存记忆');

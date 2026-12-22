@@ -1,5 +1,6 @@
+import { t, formatNumber, itemCount, matchCount, locale, RequestError } from '../i18n.js';
 import { FormEvent, useEffect, useState } from 'react';
-import { apiBase, request } from '../api.js';
+import { apiBase, request, typeLabel } from '../api.js';
 import { Icon } from '../components/Icons.js';
 import { ItemCard } from '../components/ItemCard.js';
 import type { Collection, Item, SmartView, Tag } from '../types.js';
@@ -30,12 +31,29 @@ export function SmartViewsPage({
   const [selected, setSelected] = useState<SmartView | null>(null);
   const [showBuilder, setShowBuilder] = useState(false);
 
+  function describeFilters(filters: SmartView['query']) {
+    const scopes: Record<string, string> = {
+      inbox: t('Inbox'), favorites: t('Favorites'), archived: t('Archive')
+    };
+    const formatDate = (date: string) => new Date(date).toLocaleDateString(locale, { timeZone: 'UTC' });
+    return [
+      scopes[filters.in || filters.view] || t('Everywhere'),
+      filters.type && typeLabel(filters.type),
+      filters.q,
+      filters.sourceDomain,
+      tags.find(tag => tag.id === filters.tagId)?.name,
+      collections.find(collection => collection.id === filters.collectionId)?.name,
+      filters.after && `${t('Start date')} ${formatDate(filters.after)}`,
+      filters.before && `${t('End date')} ${formatDate(filters.before)}`
+    ].filter(Boolean).join(' · ');
+  }
+
   const load = async () => {
     try {
       const data = await request('/api/v1/smart-views');
       setViews(data.views ?? []);
     } catch (error) {
-      onStatus(error instanceof Error ? error.message : '读取智能视图失败');
+      onStatus(error instanceof Error ? error.message : t('Could not load smart views'));
     }
   };
 
@@ -64,9 +82,9 @@ export function SmartViewsPage({
       setDescription('');
       setShowBuilder(false);
       await load();
-      onStatus('智能视图已保存');
+      onStatus(t('Smart view saved'));
     } catch (error) {
-      onStatus(error instanceof Error ? error.message : '保存智能视图失败');
+      onStatus(error instanceof Error ? error.message : t('Could not save smart view'));
     }
   };
 
@@ -76,7 +94,7 @@ export function SmartViewsPage({
       setSelected(view);
       setItems(data.items ?? []);
     } catch (error) {
-      onStatus(error instanceof Error ? error.message : '读取视图内容失败');
+      onStatus(error instanceof Error ? error.message : t('Could not load view results'));
     }
   };
 
@@ -88,9 +106,9 @@ export function SmartViewsPage({
         setItems([]);
       }
       await load();
-      onStatus('智能视图已删除');
+      onStatus(t('Smart view deleted'));
     } catch (error) {
-      onStatus(error instanceof Error ? error.message : '删除智能视图失败');
+      onStatus(error instanceof Error ? error.message : t('Could not delete smart view'));
     }
   };
 
@@ -98,51 +116,51 @@ export function SmartViewsPage({
     <div className="page-body">
       <div className="page-heading">
         <div>
-          <h1>智能视图</h1>
-          <p className="page-subtitle">保存标签、类型、来源域名与时间范围的动态检索规则，新内容会自动归入。</p>
+          <h1>{t('Smart views')}</h1>
+          <p className="page-subtitle">{t('Save filters by tag, type, domain, and date range. New matches appear automatically.')}</p>
         </div>
         <button type="button" className="primary-button btn-sm" onClick={() => setShowBuilder((v) => !v)}>
           <Icon name={showBuilder ? 'close' : 'plus'} size={14} />
-          <span>{showBuilder ? '收起新建' : '新建视图'}</span>
+          <span>{showBuilder ? t('Close form') : t('New view')}</span>
         </button>
       </div>
 
       {(showBuilder || views.length === 0) && (
         <section className="surface-card smart-view-builder">
-          <div className="section-label">定义动态筛选条件</div>
+          <div className="section-label">{t('Set dynamic filters')}</div>
           <form onSubmit={create}>
             <div className="inline-create">
-              <input required value={name} onChange={(event) => setName(event.target.value)} placeholder="视图名称，例如「最近的网页剪藏」" />
-              <input value={description} onChange={(event) => setDescription(event.target.value)} placeholder="一句描述（可选）" />
-              <button type="submit" className="primary-button">保存视图</button>
+              <input required value={name} onChange={(event) => setName(event.target.value)} placeholder={t('View name, e.g. Recent web clips')} />
+              <input value={description} onChange={(event) => setDescription(event.target.value)} placeholder={t('Short description (optional)')} />
+              <button type="submit" className="primary-button">{t('Save view')}</button>
             </div>
             <div className="filter-grid">
-              <input value={query.q} onChange={(event) => setQuery({ ...query, q: event.target.value })} placeholder="关键词" />
-              <select value={query.in} onChange={(event) => setQuery({ ...query, in: event.target.value })}>
-                <option value="all">全部范围</option>
-                <option value="inbox">Inbox</option>
-                <option value="favorites">收藏</option>
-                <option value="archived">归档</option>
+              <input value={query.q} onChange={(event) => setQuery({ ...query, q: event.target.value })} placeholder={t('Keyword')} />
+              <select aria-label={t('Search in')} value={query.in} onChange={(event) => setQuery({ ...query, in: event.target.value })}>
+                <option value="all">{t('Everywhere')}</option>
+                <option value="inbox">{t('Inbox')}</option>
+                <option value="favorites">{t('Favorites')}</option>
+                <option value="archived">{t('Archive')}</option>
               </select>
-              <select value={query.type} onChange={(event) => setQuery({ ...query, type: event.target.value })}>
-                <option value="">全部类型</option>
-                <option value="note">文字笔记</option>
-                <option value="link">链接</option>
-                <option value="clip">剪藏</option>
-                <option value="image">图片</option>
-                <option value="file">文件</option>
+              <select aria-label={t('Filter by item type')} value={query.type} onChange={(event) => setQuery({ ...query, type: event.target.value })}>
+                <option value="">{t('All types')}</option>
+                <option value="note">{t('Text note')}</option>
+                <option value="link">{t('Link')}</option>
+                <option value="clip">{t('Clip')}</option>
+                <option value="image">{t('Image')}</option>
+                <option value="file">{t('File')}</option>
               </select>
-              <select value={query.tagId} onChange={(event) => setQuery({ ...query, tagId: event.target.value })}>
-                <option value="">全部标签</option>
+              <select aria-label={t('Tags')} value={query.tagId} onChange={(event) => setQuery({ ...query, tagId: event.target.value })}>
+                <option value="">{t('All tags')}</option>
                 {tags.map((tag) => <option value={tag.id} key={tag.id}>#{tag.name}</option>)}
               </select>
-              <select value={query.collectionId} onChange={(event) => setQuery({ ...query, collectionId: event.target.value })}>
-                <option value="">全部集合</option>
+              <select aria-label={t('Collections')} value={query.collectionId} onChange={(event) => setQuery({ ...query, collectionId: event.target.value })}>
+                <option value="">{t('All collections')}</option>
                 {collections.map((collection) => <option value={collection.id} key={collection.id}>{collection.name}</option>)}
               </select>
-              <input value={query.sourceDomain} onChange={(event) => setQuery({ ...query, sourceDomain: event.target.value })} placeholder="来源域名" />
-              <input type="date" value={query.after} onChange={(event) => setQuery({ ...query, after: event.target.value })} aria-label="起始日期" />
-              <input type="date" value={query.before} onChange={(event) => setQuery({ ...query, before: event.target.value })} aria-label="结束日期" />
+              <input value={query.sourceDomain} onChange={(event) => setQuery({ ...query, sourceDomain: event.target.value })} placeholder={t('Source domain')} />
+              <input type="date" value={query.after} onChange={(event) => setQuery({ ...query, after: event.target.value })} aria-label={t('Start date')} />
+              <input type="date" value={query.before} onChange={(event) => setQuery({ ...query, before: event.target.value })} aria-label={t('End date')} />
             </div>
           </form>
         </section>
@@ -151,8 +169,8 @@ export function SmartViewsPage({
       <section className="library-section">
         <div className="section-heading">
           <div>
-            <span className="section-label">已保存视图</span>
-            <h2>{views.length} 个视图</h2>
+            <span className="section-label">{t('Saved views')}</span>
+            <h2>{t('Views: {count}', { count: views.length })}</h2>
           </div>
         </div>
         {views.length > 0 ? (
@@ -175,14 +193,14 @@ export function SmartViewsPage({
                 <span className="org-card-icon"><Icon name="spark" size={16} /></span>
                 <div className="org-card-text">
                   <strong>{view.name}</strong>
-                  <small>{view.description || JSON.stringify(view.query)}</small>
+                  <small>{view.description || describeFilters(view.query)}</small>
                 </div>
                 <button
                   type="button"
                   className="ghost-icon-btn is-danger org-delete-btn"
                   onClick={(e) => { e.stopPropagation(); void remove(view); }}
-                  aria-label={`删除 ${view.name}`}
-                  title="删除"
+                  aria-label={t('Delete {name}', { name: view.name })}
+                  title={t('Delete')}
                 >
                   <Icon name="trash" size={14} />
                 </button>
@@ -192,8 +210,8 @@ export function SmartViewsPage({
         ) : (
           <div className="empty-state compact">
             <div className="empty-icon-ring"><Icon name="spark" size={22} /></div>
-            <strong>还没有智能视图</strong>
-            <p>把常用的过滤组合保存下来，随时一键查看动态结果。</p>
+            <strong>{t('No smart views yet')}</strong>
+            <p>{t('Save your favorite filter combinations to see up-to-date results anytime.')}</p>
           </div>
         )}
 
@@ -201,14 +219,14 @@ export function SmartViewsPage({
           <div className="drilldown-section">
             <div className="section-heading">
               <div>
-                <span className="section-label">视图结果 · {selected.name}</span>
-                <h2>{items.length} 条匹配内容</h2>
+                <span className="section-label">{t('View results ·')} {selected.name}</span>
+                <h2>{matchCount(items.length)}</h2>
               </div>
             </div>
             {items.length === 0 ? (
               <div className="empty-state compact">
-                <strong>当前视图暂无匹配条目</strong>
-                <p>后续捕获符合条件的内容时会自动出现在这里。</p>
+                <strong>{t('No matches in this view')}</strong>
+                <p>{t('New items that match these filters will appear here.')}</p>
               </div>
             ) : (
               <div className="item-grid">
@@ -240,21 +258,21 @@ export function DiscoveryPage({
   useEffect(() => {
     request('/api/v1/discovery/overview')
       .then(setData)
-      .catch((error) => onStatus(error instanceof Error ? error.message : '读取知识发现失败'));
+      .catch((error) => onStatus(error instanceof Error ? error.message : t('Could not load discovery data')));
   }, []);
 
   return (
     <div className="page-body">
       <div className="page-heading">
         <div>
-          <h1>知识发现</h1>
-          <p className="page-subtitle">从已确认的主题、标签密度和时间脉络中，回看你的知识沉淀轨迹。</p>
+          <h1>{t('Discover')}</h1>
+          <p className="page-subtitle">{t('Explore topics, tags, and the history of your library.')}</p>
         </div>
       </div>
 
       <div className="discovery-grid">
         <section className="surface-card">
-          <div className="section-label">主题星图</div>
+          <div className="section-label">{t('Topic map')}</div>
           {data.topics.length > 0 ? (
             <div className="topic-cloud">
               {data.topics.map((topic) => (
@@ -264,41 +282,41 @@ export function DiscoveryPage({
                   style={{ fontSize: `${13 + Math.min(topic.count * 1.5, 9)}px` }}
                 >
                   {topic.topic}
-                  <small>{topic.count}</small>
+                  <small>{formatNumber(topic.count)}</small>
                 </span>
               ))}
             </div>
           ) : (
-            <p className="muted small-copy empty-inline">在笔记详情中确认 AI 整理建议后，这里会汇聚你的知识主题。</p>
+            <p className="muted small-copy empty-inline">{t('Approve AI suggestions on a note to see topics here.')}</p>
           )}
         </section>
 
         <section className="surface-card">
-          <div className="section-label">标签分布</div>
+          <div className="section-label">{t('Tag distribution')}</div>
           {data.tags.length > 0 ? (
             <div className="compact-stat-list">
               {data.tags.map((tag) => (
                 <div className="stat-bar-row" key={tag.name}>
                   <strong>#{tag.name}</strong>
-                  <span className="count-badge">{tag.count} 条</span>
+                  <span className="count-badge">{itemCount(tag.count)}</span>
                 </div>
               ))}
             </div>
           ) : (
-            <p className="muted small-copy empty-inline">还没有标签记录。</p>
+            <p className="muted small-copy empty-inline">{t('No tags yet.')}</p>
           )}
         </section>
       </div>
 
       <section className="surface-card timeline-card">
-        <div className="section-label">记录时间线</div>
+        <div className="section-label">{t('Timeline')}</div>
         {data.timeline.length > 0 ? (
           <div className="timeline-list">
             {data.timeline.map((day) => (
               <div className="timeline-row" key={day.day}>
-                <div className="timeline-date">{new Date(day.day).toLocaleDateString('zh-CN')}</div>
+                <div className="timeline-date">{new Date(day.day).toLocaleDateString(locale, { timeZone: 'UTC' })}</div>
                 <div className="timeline-content">
-                  <div className="timeline-count">{day.count} 条记录</div>
+                  <div className="timeline-count">{itemCount(day.count)}</div>
                   <div className="timeline-items">
                     {day.items.slice(0, 6).map((item) => (
                       <button
@@ -307,7 +325,7 @@ export function DiscoveryPage({
                         key={item.id}
                         onClick={(event) => onOpen(item.id, event.currentTarget)}
                       >
-                        {item.title || '未命名笔记'}
+                        {item.title || t('Untitled note')}
                       </button>
                     ))}
                   </div>
@@ -316,7 +334,7 @@ export function DiscoveryPage({
             ))}
           </div>
         ) : (
-          <p className="muted small-copy empty-inline">开始记录后，这里会按日期串联你的知识足迹。</p>
+          <p className="muted small-copy empty-inline">{t('Start adding notes to see your activity by date.')}</p>
         )}
       </section>
     </div>
@@ -339,7 +357,7 @@ export function ReviewPage({
       const data = await request('/api/v1/review/queue?limit=50');
       setQueue(data.queue ?? []);
     } catch (error) {
-      onStatus(error instanceof Error ? error.message : '读取复习队列失败');
+      onStatus(error instanceof Error ? error.message : t('Could not load review queue'));
     }
   };
 
@@ -349,64 +367,64 @@ export function ReviewPage({
     try {
       const data = await request('/api/v1/review/queue/build', { method: 'POST', body: JSON.stringify({ queueType: 'review' }) });
       await load();
-      onStatus(`已加入 ${data.queued} 条可复习内容`);
+      onStatus(t('Added to review queue: {count}', { count: data.queued }));
     } catch (error) {
-      onStatus(error instanceof Error ? error.message : '生成复习队列失败');
+      onStatus(error instanceof Error ? error.message : t('Could not build review queue'));
     }
   };
 
   const complete = async (id: string) => {
     await request(`/api/v1/review/queue/${id}/complete`, { method: 'POST' });
     await load();
-    onStatus('已完成本次回看');
+    onStatus(t('Review complete'));
   };
 
   const snooze = async (id: string) => {
     await request(`/api/v1/review/queue/${id}/snooze`, { method: 'POST', body: JSON.stringify({ days: 1 }) });
     await load();
-    onStatus('已推迟到明天再看');
+    onStatus(t('Deferred until tomorrow'));
   };
 
   return (
     <div className="page-body">
       <div className="page-heading">
         <div>
-          <h1>复习队列</h1>
-          <p className="page-subtitle">将收藏与高亮片段转化为轻量回看节奏，随时完成或延后。</p>
+          <h1>{t('Review queue')}</h1>
+          <p className="page-subtitle">{t('Revisit favorites and highlights now or save them for later.')}</p>
         </div>
         <button type="button" className="primary-button btn-sm" onClick={build}>
           <Icon name="spark" size={14} />
-          <span>生成复习队列</span>
+          <span>{t('Build review queue')}</span>
         </button>
       </div>
 
       {queue.length === 0 ? (
         <div className="empty-state">
           <div className="empty-icon-ring"><Icon name="review" size={24} /></div>
-          <strong>复习队列为空</strong>
-          <p>点击右上角「生成复习队列」，从你的收藏与高亮批注中抽取回看卡片。</p>
+          <strong>{t('Review queue is empty')}</strong>
+          <p>{t('Select Build review queue to create cards from your favorites and highlights.')}</p>
         </div>
       ) : (
         <div className="review-list">
           {queue.map((entry) => (
             <article className="review-card" key={entry.id}>
               <div className="review-card-body">
-                <span className="meta-chip">{entry.queueType}</span>
-                <h3>{entry.title || '未命名笔记'}</h3>
+                <span className="meta-chip">{entry.queueType === 'favorite' ? t('Favorite') : entry.queueType === 'highlight' ? t('Highlight') : t('Review')}</span>
+                <h3>{entry.title || t('Untitled note')}</h3>
                 <blockquote className="review-quote">
                   {entry.highlights?.[0]?.quote || entry.body.slice(0, 220)}
                 </blockquote>
               </div>
               <div className="review-actions">
                 <button type="button" className="link-button" onClick={(e) => onOpen(entry.itemId, e.currentTarget)}>
-                  查看原文
+                  {t('View source')}
                 </button>
                 <button type="button" className="secondary-button btn-sm" onClick={() => void snooze(entry.id)}>
-                  明天再看
+                  {t('Review tomorrow')}
                 </button>
                 <button type="button" className="primary-button btn-sm" onClick={() => void complete(entry.id)}>
                   <Icon name="check" size={14} />
-                  <span>完成</span>
+                  <span>{t('Done')}</span>
                 </button>
               </div>
             </article>
@@ -415,6 +433,10 @@ export function ReviewPage({
       )}
     </div>
   );
+}
+
+function formatPercent(value: unknown) {
+  return Number(value ?? 0).toLocaleString(locale, { style: 'percent', minimumFractionDigits: 1, maximumFractionDigits: 1 });
 }
 
 export function EvaluationsPage({ onStatus }: { onStatus: (message: string) => void }) {
@@ -433,7 +455,7 @@ export function EvaluationsPage({ onStatus }: { onStatus: (message: string) => v
       setSets(data.sets ?? []);
       if (!selectedSet && data.sets?.[0]) setSelectedSet(data.sets[0].id);
     } catch (error) {
-      onStatus(error instanceof Error ? error.message : '读取评测集失败');
+      onStatus(error instanceof Error ? error.message : t('Could not load evaluation sets'));
     }
   };
 
@@ -445,9 +467,9 @@ export function EvaluationsPage({ onStatus }: { onStatus: (message: string) => v
       await request('/api/v1/evaluations/sets', { method: 'POST', body: JSON.stringify({ name: setName }) });
       setSetName('');
       await load();
-      onStatus('评测集已创建');
+      onStatus(t('Evaluation set created'));
     } catch (error) {
-      onStatus(error instanceof Error ? error.message : '创建评测集失败');
+      onStatus(error instanceof Error ? error.message : t('Could not create evaluation set'));
     }
   };
 
@@ -461,9 +483,9 @@ export function EvaluationsPage({ onStatus }: { onStatus: (message: string) => v
       });
       setQuestion('');
       await load();
-      onStatus('问题已加入评测集');
+      onStatus(t('Question added'));
     } catch (error) {
-      onStatus(error instanceof Error ? error.message : '加入问题失败');
+      onStatus(error instanceof Error ? error.message : t('Could not add question'));
     }
   };
 
@@ -474,9 +496,9 @@ export function EvaluationsPage({ onStatus }: { onStatus: (message: string) => v
       const data = await request('/api/v1/evaluations/runs', { method: 'POST', body: JSON.stringify({ setId: selectedSet }) });
       setRunId(data.runId);
       setMetrics(data.metrics);
-      onStatus('评测运行完成');
+      onStatus(t('Evaluation complete'));
     } catch (error) {
-      onStatus(error instanceof Error ? error.message : '运行评测失败');
+      onStatus(error instanceof Error ? error.message : t('Evaluation failed'));
     } finally {
       setRunning(false);
     }
@@ -499,9 +521,9 @@ export function EvaluationsPage({ onStatus }: { onStatus: (message: string) => v
       });
       setImportFile(null);
       await load();
-      onStatus('个人问题集已导入');
+      onStatus(t('Question set imported'));
     } catch (error) {
-      onStatus(error instanceof Error ? error.message : '导入问题集失败');
+      onStatus(t(error instanceof RequestError ? error.source : 'Choose a valid JSON question set.'));
     }
   };
 
@@ -509,17 +531,17 @@ export function EvaluationsPage({ onStatus }: { onStatus: (message: string) => v
     <div className="page-body">
       <div className="page-heading">
         <div>
-          <h1>AI 评测</h1>
-          <p className="page-subtitle">用你自己的问题集量化 Recall@10、引用正确率、无答案拒答率与平均延迟。</p>
+          <h1>{t('AI evaluations')}</h1>
+          <p className="page-subtitle">{t('Measure Recall@10, citation accuracy, abstention rate, and average latency using your own questions.')}</p>
         </div>
       </div>
 
       <div className="settings-stack">
         <section className="surface-card">
-          <div className="section-label">评测集</div>
+          <div className="section-label">{t('Evaluation sets')}</div>
           <form className="inline-create" onSubmit={createSet}>
-            <input required value={setName} onChange={(event) => setSetName(event.target.value)} placeholder="例如：项目决策与架构集" />
-            <button type="submit" className="primary-button">创建评测集</button>
+            <input required value={setName} onChange={(event) => setSetName(event.target.value)} placeholder={t('For example, Project decisions and architecture')} />
+            <button type="submit" className="primary-button">{t('Create evaluation set')}</button>
           </form>
           {sets.length > 0 && (
             <div className="evaluation-set-list">
@@ -531,7 +553,7 @@ export function EvaluationsPage({ onStatus }: { onStatus: (message: string) => v
                   onClick={() => setSelectedSet(entry.id)}
                 >
                   <strong>{entry.name}</strong>
-                  <small>{entry.questionCount} 个问题</small>
+                  <small>{t('Questions: {count}', { count: entry.questionCount })}</small>
                 </button>
               ))}
             </div>
@@ -539,21 +561,21 @@ export function EvaluationsPage({ onStatus }: { onStatus: (message: string) => v
         </section>
 
         <section className="surface-card">
-          <div className="section-label">添加问题与运行评测</div>
+          <div className="section-label">{t('Add questions and run evaluations')}</div>
           <form onSubmit={addQuestion}>
             <textarea
               value={question}
               onChange={(event) => setQuestion(event.target.value)}
-              placeholder="输入一个应该能从你的知识库找到答案的问题…"
+              placeholder={t('Enter a question your library should answer…')}
             />
             <div className="row-actions">
-              <button className="primary-button btn-sm" type="submit" disabled={!selectedSet}>加入当前评测集</button>
+              <button className="primary-button btn-sm" type="submit" disabled={!selectedSet}>{t('Add to current set')}</button>
               <button className="secondary-button btn-sm" type="button" onClick={run} disabled={!selectedSet || running}>
-                {running ? '评测运行中…' : '运行评测'}
+                {running ? t('Evaluating…') : t('Run evaluation')}
               </button>
               {runId && (
                 <a className="secondary-button btn-sm" href={`${apiBase}/api/v1/evaluations/runs/${runId}/export`}>
-                  导出结果 CSV
+                  {t('Export CSV')}
                 </a>
               )}
             </div>
@@ -562,12 +584,12 @@ export function EvaluationsPage({ onStatus }: { onStatus: (message: string) => v
           <div className="evaluation-import">
             <label className="import-drop">
               <Icon name="file" size={18} />
-              <span>{importFile ? `已选择：${importFile.name}` : '点击选择 JSON 问题集文件导入'}</span>
+              <span>{importFile ? t('Selected: {file}', { file: importFile.name }) : t('Choose a JSON question set to import')}</span>
               <input type="file" accept=".json,application/json" onChange={(event) => setImportFile(event.target.files?.[0] ?? null)} />
             </label>
             {importFile && (
               <button type="button" className="primary-button btn-sm" onClick={importSet}>
-                导入 {importFile.name}
+                {t('Import')} {importFile.name}
               </button>
             )}
           </div>
@@ -575,20 +597,20 @@ export function EvaluationsPage({ onStatus }: { onStatus: (message: string) => v
           {metrics && (
             <div className="metric-grid">
               <div className="metric-card">
-                <strong>{(Number(metrics.recallAt10 ?? 0) * 100).toFixed(1)}%</strong>
+                <strong>{formatPercent(metrics.recallAt10)}</strong>
                 <small>Recall@10</small>
               </div>
               <div className="metric-card">
-                <strong>{metrics.citationAccuracy === null ? '未设定' : `${(Number(metrics.citationAccuracy) * 100).toFixed(1)}%`}</strong>
-                <small>引用正确率</small>
+                <strong>{metrics.citationAccuracy === null ? t('Not set') : formatPercent(metrics.citationAccuracy)}</strong>
+                <small>{t('Citation accuracy')}</small>
               </div>
               <div className="metric-card">
-                <strong>{(Number(metrics.abstentionRate ?? 0) * 100).toFixed(1)}%</strong>
-                <small>无答案拒答率</small>
+                <strong>{formatPercent(metrics.abstentionRate)}</strong>
+                <small>{t('Abstention rate')}</small>
               </div>
               <div className="metric-card">
-                <strong>{Math.round(Number(metrics.latencyMs ?? 0))} ms</strong>
-                <small>平均延迟</small>
+                <strong>{formatNumber(Math.round(Number(metrics.latencyMs ?? 0)))} ms</strong>
+                <small>{t('Average latency')}</small>
               </div>
             </div>
           )}

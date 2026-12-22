@@ -26,8 +26,10 @@ function untrustedEvidence(evidence: Evidence[]) {
     .join('\n\n');
 }
 
-function localAnswer(question: string, evidence: Evidence[]) {
+export function localAnswer(question: string, evidence: Evidence[], language: 'zh-CN' | 'en') {
+  const english = language === 'en';
   if (evidence.length === 0) {
+    if (english) return 'There is not enough evidence in your library. Capture relevant items or narrow your search.';
     return '当前知识库中没有足够证据回答这个问题。请先捕获相关内容，或缩小查询范围。';
   }
 
@@ -35,10 +37,14 @@ function localAnswer(question: string, evidence: Evidence[]) {
     .slice(0, 4)
     .map((item, index) => {
       const excerpt = item.body.replace(/\s+/g, ' ').trim().slice(0, 360);
+      if (english) return `${index + 1}. ${item.title || 'Untitled note'}: ${excerpt || 'No body text.'}`;
       return `${index + 1}. ${item.title || '未命名笔记'}：${excerpt || '这条内容没有正文。'}`;
     })
     .join('\n');
 
+  if (english) {
+    return `Evidence from your library for “${question}”:\n\n${summary}\n\nThis answer uses only the retrieved items.`;
+  }
   return `基于 MemoDock 当前范围内的 ${evidence.length} 条内容，和“${question}”最相关的证据如下：\n\n${summary}\n\n以上回答只引用检索到的内容。`;
 }
 
@@ -61,7 +67,7 @@ function openAiMessages(question: string, evidence: Evidence[]): ChatMessage[] {
   ];
 }
 
-export async function answerWithEvidence(ownerId: string, question: string, evidence: Evidence[]) {
+export async function answerWithEvidence(ownerId: string, question: string, evidence: Evidence[], language: 'zh-CN' | 'en' = 'zh-CN') {
   const [setting, policy] = await Promise.all([getProviderConfig(ownerId), getPrivacyPolicy(ownerId)]);
   const cloudEvidence = evidence.filter((item) => canSendToCloud(policy, item.privacyClass));
   const useCloud = setting.provider !== 'none'
@@ -85,14 +91,14 @@ export async function answerWithEvidence(ownerId: string, question: string, evid
       ? await provider.chat(openAiMessages(question, selectedEvidence), setting.chatModel)
       : null;
     return {
-      answer: answer ?? localAnswer(question, selectedEvidence),
+      answer: answer ?? localAnswer(question, selectedEvidence, language),
       provider: answer ? setting.provider : 'local',
       processing: { ...processing, channel: answer ? 'cloud' : 'local', provider: answer ? setting.provider : 'local' },
       evidenceIds: selectedEvidence.map((item) => item.id)
     };
   } catch (error) {
     return {
-      answer: localAnswer(question, evidence),
+      answer: localAnswer(question, evidence, language),
       provider: 'local-fallback',
       processing: { ...processing, channel: 'local', provider: 'local-fallback' },
       evidenceIds: evidence.map((item) => item.id)

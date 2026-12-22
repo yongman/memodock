@@ -1,3 +1,4 @@
+import { t, matchCount } from '../i18n.js';
 import { FormEvent, useCallback, useEffect, useState } from 'react';
 import { loadRecentSearches, pushRecentSearch, request } from '../api.js';
 import { Icon } from '../components/Icons.js';
@@ -38,7 +39,7 @@ export function SearchPage({
         const data = await request(`/api/v1/search?${params.toString()}`);
         setItems(data.items ?? []);
       } catch (error) {
-        onStatus(error instanceof Error ? error.message : '搜索失败');
+        onStatus(error instanceof Error ? error.message : t('Search failed'));
       } finally {
         setLoading(false);
       }
@@ -72,8 +73,8 @@ export function SearchPage({
     <div className="page-body">
       <div className="page-heading">
         <div>
-          <h1>混合搜索</h1>
-          <p className="page-subtitle">全文关键词与本地向量语义加权融合，覆盖标题、正文、URL、高亮和附件文本。</p>
+          <h1>{t('Hybrid search')}</h1>
+          <p className="page-subtitle">{t('Search titles, text, URLs, highlights, and attachments with full-text and local vector search.')}</p>
         </div>
       </div>
 
@@ -83,8 +84,8 @@ export function SearchPage({
           autoFocus
           value={query}
           onChange={(event) => setQuery(event.target.value)}
-          placeholder="搜索中文、English、代码符号、数字或来源域名…"
-          aria-label="搜索关键词"
+          placeholder={t('Search English, Chinese, code, numbers, or domains…')}
+          aria-label={t('Search terms')}
         />
         {query && (
           <button
@@ -95,23 +96,23 @@ export function SearchPage({
               setItems([]);
               setSearchedQuery('');
             }}
-            aria-label="清空搜索"
+            aria-label={t('Clear search')}
           >
             <Icon name="close" size={15} />
           </button>
         )}
         <button type="submit" className="primary-button" disabled={loading}>
-          {loading ? '搜索中…' : '搜索'}
+          {loading ? t('Searching…') : t('Search')}
         </button>
       </form>
 
       <div className="search-filter-row">
-        <div className="filter-pills" role="group" aria-label="搜索范围">
+        <div className="filter-pills" role="group" aria-label={t('Search in')}>
           {([
-            ['all', '全部范围'],
-            ['inbox', 'Inbox'],
-            ['favorites', '仅收藏'],
-            ['archived', '仅归档']
+            ['all', t('Everywhere')],
+            ['inbox', t('Inbox')],
+            ['favorites', t('Favorites only')],
+            ['archived', t('Archive only')]
           ] as const).map(([val, lbl]) => (
             <button
               key={val}
@@ -135,20 +136,20 @@ export function SearchPage({
             setTypeFilter(next);
             if (searchedQuery) void runSearch(searchedQuery, scope, next);
           }}
-          aria-label="按内容类型筛选"
+          aria-label={t('Filter by item type')}
         >
-          <option value="">全部类型</option>
-          <option value="note">笔记</option>
-          <option value="link">链接</option>
-          <option value="clip">剪藏</option>
-          <option value="image">图片</option>
-          <option value="file">文件</option>
+          <option value="">{t('All types')}</option>
+          <option value="note">{t('Note')}</option>
+          <option value="link">{t('Link')}</option>
+          <option value="clip">{t('Clip')}</option>
+          <option value="image">{t('Image')}</option>
+          <option value="file">{t('File')}</option>
         </select>
       </div>
 
       {!searchedQuery && recent.length > 0 && (
         <div className="recent-searches">
-          <span className="section-label">最近搜索</span>
+          <span className="section-label">{t('Recent searches')}</span>
           <div className="tag-row">
             {recent.map((term) => (
               <button
@@ -170,12 +171,12 @@ export function SearchPage({
 
       {searchedQuery && (
         <p className="search-summary-note">
-          「<strong>{searchedQuery}</strong>」共找到 <strong>{items.length}</strong> 条匹配内容
+          <strong>{searchedQuery}</strong> · {matchCount(items.length)}
         </p>
       )}
 
       {loading ? (
-        <div className="item-grid" aria-label="正在搜索">
+        <div className="item-grid" aria-label={t('Searching your library')}>
           {[1, 2, 3, 4].map((entry) => (
             <div className="item-skeleton" key={entry}>
               <div className="skeleton-line w-35" />
@@ -197,14 +198,14 @@ export function SearchPage({
       ) : searchedQuery ? (
         <div className="empty-state compact">
           <div className="empty-icon-ring"><Icon name="search" size={22} /></div>
-          <strong>没有找到匹配内容</strong>
-          <p>换一个关键词，或者放宽范围和类型筛选再试试。</p>
+          <strong>{t('No matches found')}</strong>
+          <p>{t('Try another keyword or broaden the scope and type filters.')}</p>
         </div>
       ) : (
         <div className="empty-state compact">
           <div className="empty-icon-ring"><Icon name="search" size={22} /></div>
-          <strong>即时找回你的记忆</strong>
-          <p>支持中英文混合检索、代码片段、来源 URL 与高亮批注。</p>
+          <strong>{t('Find a note')}</strong>
+          <p>{t('Search in Chinese and English, including code, source URLs, and highlights.')}</p>
         </div>
       )}
     </div>

@@ -1,3 +1,5 @@
+import { legacyUntitledKeys } from "./capture.js";
+
 const DATABASE_NAME = "memodock";
 const DATABASE_VERSION = 1;
 
@@ -52,8 +54,17 @@ export async function getCaptures() {
   return withStore("captures", "readonly", (store) => requestResult(store.getAll())).then((captures) => captures.sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
 }
 
-export async function findCaptureByKey(idempotencyKey) {
-  return withStore("captures", "readonly", (store) => requestResult(store.index("idempotencyKey").get(idempotencyKey)));
+export async function enqueueCapture(capture) {
+  return withStore("captures", "readwrite", async (store) => {
+    const index = store.index("idempotencyKey");
+    if (await requestResult(index.getKey(capture.idempotencyKey))) return false;
+    for (const key of legacyUntitledKeys(capture)) {
+      const previous = await requestResult(index.get(key));
+      if (previous && previous.titleProvided === undefined) return false;
+    }
+    await requestResult(store.add(capture));
+    return true;
+  });
 }
 
 export async function putShared(shared) {

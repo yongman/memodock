@@ -38,6 +38,7 @@ export function buildCapture({ title = "", body = "", sourceUrl = "", files = []
     id: crypto.randomUUID(),
     idempotencyKey: createCaptureKey({ title: cleanTitle, body: cleanBody, sourceUrl, attachments: files }),
     title: cleanTitle,
+    titleProvided: Boolean(title.trim()),
     body: cleanBody,
     sourceUrl: sourceUrl.trim(),
     sourceUrlNormalized: normalizedUrl,
@@ -62,7 +63,15 @@ export function inferTitle({ body = "", sourceUrl = "" }) {
     try { return new URL(sourceUrl).hostname; } catch { /* use text below */ }
   }
   const firstLine = body.trim().split(/\r?\n/)[0];
-  return firstLine ? firstLine.slice(0, 80) : "未命名记录";
+  return firstLine.slice(0, 80);
+}
+
+// Older receivers hashed the UI label for attachment-only shares. Use the
+// original file types here, just as buildCapture does before normalizing them.
+export function legacyUntitledKeys(capture) {
+  if (capture.title || capture.body || capture.sourceUrl) return [];
+  const attachments = capture.attachments.map(file => file.blob);
+  return ["未命名记录", "Untitled item"].map(title => createCaptureKey({ title, attachments }));
 }
 
 export function captureToFormData(capture) {

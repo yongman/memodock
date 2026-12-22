@@ -208,12 +208,25 @@ function parseImportedMarkdown(content: string) {
     });
 }
 
-function exportMarkdown(items: Array<{ title: string; body: string; sourceUrl?: string | null; createdAt: string }>) {
+function exportOptions(query: unknown, defaultFormat: 'json' | 'zip') {
+  return z.object({
+    format: z.enum(['json', 'markdown', 'zip']).default(defaultFormat),
+    language: z.enum(['en', 'zh-CN']).catch('zh-CN')
+  }).parse(query);
+}
+
+function exportMarkdown(
+  items: Array<{ title: string; body: string; sourceUrl?: string | null; createdAt: string }>,
+  language: 'en' | 'zh-CN'
+) {
+  const labels = language === 'en'
+    ? { title: 'Untitled note', source: 'Source: ', created: 'Created: ' }
+    : { title: '未命名笔记', source: '来源：', created: '创建时间：' };
   return items.map((item) => [
-    `# ${item.title || '未命名笔记'}`,
+    `# ${item.title || labels.title}`,
     '',
-    item.sourceUrl ? `来源：${item.sourceUrl}` : '',
-    `创建时间：${new Date(item.createdAt).toISOString()}`,
+    item.sourceUrl ? `${labels.source}${item.sourceUrl}` : '',
+    `${labels.created}${new Date(item.createdAt).toISOString()}`,
     '',
     item.body
   ].join('\n')).join('\n\n---\n\n');
@@ -1345,7 +1358,8 @@ export async function registerRoutes(app: FastifyInstance) {
       q: input.question, view: input.view, collectionId: input.collectionId, tagId: input.tagId,
       limit: 8, offset: 0
     });
-    const generated = await answerWithEvidence(user.id, input.question, evidence);
+    const language = /^en\b/i.test(request.headers['accept-language'] ?? '') ? 'en' : 'zh-CN';
+    const generated = await answerWithEvidence(user.id, input.question, evidence, language);
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
@@ -1371,7 +1385,7 @@ export async function registerRoutes(app: FastifyInstance) {
           `INSERT INTO citations (message_id, owner_id, item_id, title, excerpt, source_url, locator)
            VALUES ($1, $2, $3, $4, $5, $6, $7)
            RETURNING id, item_id AS "itemId", title, excerpt, source_url AS "sourceUrl", locator`,
-          [assistantMessage.rows[0].id, user.id, item.id, item.title || '未命名笔记', item.body.slice(0, 360), item.sourceUrl, JSON.stringify({ position: 0 })]
+          [assistantMessage.rows[0].id, user.id, item.id, item.title ?? '', item.body.slice(0, 360), item.sourceUrl, JSON.stringify({ position: 0 })]
         );
         citations.push(citation.rows[0]);
       }
@@ -2508,13 +2522,13 @@ export async function registerRoutes(app: FastifyInstance) {
 
   app.get('/api/v1/account/backup', async (request, reply) => {
     await requireUser(request, 'items:read');
-    const format = z.enum(['json', 'markdown', 'zip']).parse((request.query as { format?: string }).format ?? 'zip');
+    const { format, language } = exportOptions(request.query, 'zip');
     const headers: Record<string, string> = {};
     if (typeof request.headers.cookie === 'string') headers.cookie = request.headers.cookie;
     if (typeof request.headers.authorization === 'string') headers.authorization = request.headers.authorization;
     return app.inject({
       method: 'GET',
-      url: `/api/v1/export?format=${format}`,
+      url: `/api/v1/export?format=${format}&language=${language}`,
       headers
     }).then((response) => {
       reply.code(response.statusCode);
@@ -2672,7 +2686,7 @@ export async function registerRoutes(app: FastifyInstance) {
 
   app.get('/api/v1/export', async (request, reply) => {
     const user = await requireUser(request, 'items:read');
-    const format = z.enum(['json', 'markdown', 'zip']).parse((request.query as { format?: string }).format ?? 'json');
+    const { format, language } = exportOptions(request.query, 'json');
     const result = await pool.query(
       `SELECT i.id, i.title, i.body, i.type, i.content_format AS "contentFormat",
               i.source_url AS "sourceUrl", i.status, i.is_favorite AS "isFavorite",
@@ -2688,7 +2702,7 @@ export async function registerRoutes(app: FastifyInstance) {
         .header('content-disposition', 'attachment; filename="memodock-export.json"')
         .send(JSON.stringify({ exportedAt: new Date().toISOString(), items: result.rows }, null, 2));
     }
-    const markdown = exportMarkdown(result.rows);
+    const markdown = exportMarkdown(result.rows, language);
     if (format === 'markdown') {
       return reply.header('content-type', 'text/markdown; charset=utf-8')
         .header('content-disposition', 'attachment; filename="memodock-export.md"')
@@ -2720,7 +2734,7 @@ export async function registerRoutes(app: FastifyInstance) {
       content = typeof body.content === 'string' ? body.content : JSON.stringify(body.items ?? body);
     }
 
-    let imported: Array<{ title?: string; body: string; type?: string; contentFormat?: string; sourceUrl?: string; privacyClass?: PrivacyClass }> = [];
+    let imported: Array<{ title?: string; body: string; type?: string; contentFormat?: string; sourceUrl?: string | null; privacyClass?: PrivacyClass }> = [];
     if (format === 'zip') {
       const bytes = binaryContent ?? Buffer.from(content, 'base64');
       const files = unzipSync(bytes);
@@ -2747,7 +2761,7 @@ export async function registerRoutes(app: FastifyInstance) {
           body: raw.body ?? '',
           type: raw.type ?? 'note',
           contentFormat: raw.contentFormat ?? (format === 'markdown' ? 'markdown' : 'plain'),
-          sourceUrl: raw.sourceUrl,
+          sourceUrl: raw.sourceUrl ?? undefined,
           privacyClass: raw.privacyClass
         });
         const policy = await getPrivacyPolicy(user.id);

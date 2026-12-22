@@ -1,3 +1,5 @@
+import { t, formatNumber, locale } from '../i18n.js';
+import { LanguageSelect } from '../components/LanguageSelect.js';
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { apiBase, formatRelativeDate, privacyLabel, request, shortcutModifier, typeLabel } from '../api.js';
 import type {
@@ -12,6 +14,17 @@ import type {
 } from '../types.js';
 import { Icon, itemTypeIcon } from './Icons.js';
 import { extractHeadings, MarkdownView } from './MarkdownView.js';
+
+function relationLabel(type?: string) {
+  switch (type) {
+    case 'similar': return t('Similar items');
+    case 'duplicate': return t('Duplicates');
+    case 'related': return t('Possibly related');
+    case 'link': return t('Link');
+    case 'reference': return t('Reference');
+    default: return t('Open details');
+  }
+}
 
 type DetailTab = 'read' | 'ai' | 'meta';
 
@@ -117,7 +130,7 @@ export function ItemDetail({
       if (controller.signal.aborted || version !== itemVersionRef.current || itemIdRef.current !== targetItemId) {
         return false;
       }
-      onStatus(error instanceof Error ? error.message : '读取详情失败');
+      onStatus(error instanceof Error ? error.message : t('Could not load details'));
       return false;
     } finally {
       if (!controller.signal.aborted && version === itemVersionRef.current && itemIdRef.current === targetItemId) {
@@ -176,14 +189,14 @@ export function ItemDetail({
         body: JSON.stringify({ collectionIds: selectedCollections })
       });
       if (version !== itemVersionRef.current || itemIdRef.current !== targetItemId) return;
-      onStatus('已保存新版本');
+      onStatus(t('New version saved'));
       if (!(await loadDetails())) return;
       if (version !== itemVersionRef.current || itemIdRef.current !== targetItemId) return;
       onChanged();
       setEditing(false);
     } catch (error) {
       if (version !== itemVersionRef.current || itemIdRef.current !== targetItemId) return;
-      onStatus(error instanceof Error ? error.message : '保存失败');
+      onStatus(error instanceof Error ? error.message : t('Save failed'));
     } finally {
       if (version === itemVersionRef.current && itemIdRef.current === targetItemId) setSaving(false);
     }
@@ -270,14 +283,14 @@ export function ItemDetail({
           aria-busy={loadingDetails}
         >
           <div className="detail-topbar">
-            <span className="detail-breadcrumb" id={detailTitleId}>正在读取内容…</span>
+            <span className="detail-breadcrumb" id={detailTitleId}>{t('Loading item…')}</span>
             <button
               ref={closeButtonRef}
               type="button"
               className="ghost-icon-btn"
               onClick={onClose}
-              aria-label="关闭内容详情"
-              title="关闭 (Esc)"
+              aria-label={t('Close item details')}
+              title={t('Close (Esc)')}
             >
               <Icon name="close" size={18} />
             </button>
@@ -303,10 +316,10 @@ export function ItemDetail({
         body: JSON.stringify({ value: nextValue })
       });
       onChanged();
-      onStatus(nextValue ? '已加入收藏' : '已取消收藏');
+      onStatus(nextValue ? t('Added to favorites') : t('Removed from favorites'));
     } catch (error) {
       setDetails((prev) => (prev ? { ...prev, item: { ...prev.item, isFavorite: !nextValue } } : prev));
-      onStatus(error instanceof Error ? error.message : '操作失败');
+      onStatus(error instanceof Error ? error.message : t('Action failed'));
     }
   };
 
@@ -320,21 +333,21 @@ export function ItemDetail({
         body: JSON.stringify({ archived: nextArchived })
       });
       onChanged();
-      onStatus(nextArchived ? '已归档' : '已移回 Inbox');
+      onStatus(nextArchived ? t('Archived') : t('Moved to Inbox'));
     } catch (error) {
-      onStatus(error instanceof Error ? error.message : '操作失败');
+      onStatus(error instanceof Error ? error.message : t('Action failed'));
     }
   };
 
   const remove = async () => {
-    if (!window.confirm('删除后内容不会再出现在搜索和 AI 引用中，确定删除吗？')) return;
+    if (!window.confirm(t('Delete this item? It will disappear from search and AI citations.'))) return;
     try {
       await request(`/api/v1/items/${itemId}`, { method: 'DELETE' });
-      onStatus('内容已删除');
+      onStatus(t('Item deleted'));
       onChanged();
       onClose();
     } catch (error) {
-      onStatus(error instanceof Error ? error.message : '删除失败');
+      onStatus(error instanceof Error ? error.message : t('Delete failed'));
     }
   };
 
@@ -348,7 +361,7 @@ export function ItemDetail({
         await request(`/api/v1/items/${itemId}/tags`, { method: 'PUT', body: JSON.stringify({ tagIds: next }) });
         onChanged();
       } catch (error) {
-        onStatus(error instanceof Error ? error.message : '标签更新失败');
+        onStatus(error instanceof Error ? error.message : t('Could not update tags'));
       }
     }
   };
@@ -366,7 +379,7 @@ export function ItemDetail({
         });
         onChanged();
       } catch (error) {
-        onStatus(error instanceof Error ? error.message : '集合更新失败');
+        onStatus(error instanceof Error ? error.message : t('Could not update collections'));
       }
     }
   };
@@ -395,10 +408,10 @@ export function ItemDetail({
         method: 'POST',
         body: JSON.stringify({ status: nextStatus, progress: nextStatus === 'read' ? 1 : 0 })
       });
-      onStatus(nextStatus === 'read' ? '已标记为读完' : '已标为未读');
+      onStatus(nextStatus === 'read' ? t('Marked as read') : t('Marked as unread'));
       onChanged();
     } catch (error) {
-      onStatus(error instanceof Error ? error.message : '状态更新失败');
+      onStatus(error instanceof Error ? error.message : t('Could not update status'));
     }
   };
 
@@ -413,9 +426,9 @@ export function ItemDetail({
       setHighlightQuote('');
       setShowHighlightInput(false);
       await loadDetails();
-      onStatus('高亮已保存');
+      onStatus(t('Highlight saved'));
     } catch (error) {
-      onStatus(error instanceof Error ? error.message : '高亮保存失败');
+      onStatus(error instanceof Error ? error.message : t('Could not save highlight'));
     }
   };
 
@@ -424,9 +437,9 @@ export function ItemDetail({
     try {
       await request('/api/v1/ai/organize/preview', { method: 'POST', body: JSON.stringify({ itemId }) });
       await loadDetails();
-      onStatus('已生成 AI 整理建议，请确认后写入');
+      onStatus(t('Review the AI suggestions before applying them.'));
     } catch (error) {
-      onStatus(error instanceof Error ? error.message : '生成建议失败');
+      onStatus(error instanceof Error ? error.message : t('Could not generate suggestions'));
     } finally {
       setGeneratingAi(false);
     }
@@ -443,9 +456,9 @@ export function ItemDetail({
       });
       await loadDetails();
       onChanged();
-      onStatus('已确认并写入 AI 整理建议');
+      onStatus(t('Applied AI suggestions'));
     } catch (error) {
-      onStatus(error instanceof Error ? error.message : '确认建议失败');
+      onStatus(error instanceof Error ? error.message : t('Could not apply suggestions'));
     }
   };
 
@@ -456,9 +469,9 @@ export function ItemDetail({
         body: JSON.stringify({ suggestionId: suggestion.id })
       });
       await loadDetails();
-      onStatus('已拒绝整理建议');
+      onStatus(t('Suggestions rejected'));
     } catch (error) {
-      onStatus(error instanceof Error ? error.message : '拒绝建议失败');
+      onStatus(error instanceof Error ? error.message : t('Could not reject suggestions'));
     }
   };
 
@@ -470,9 +483,9 @@ export function ItemDetail({
       });
       await loadDetails();
       onChanged();
-      onStatus('已撤销这次整理写入');
+      onStatus(t('Changes undone'));
     } catch (error) {
-      onStatus(error instanceof Error ? error.message : '撤销失败');
+      onStatus(error instanceof Error ? error.message : t('Could not undo changes'));
     }
   };
 
@@ -484,9 +497,9 @@ export function ItemDetail({
       if (data.share?.shareUrl) {
         await navigator.clipboard?.writeText(data.share.shareUrl).catch(() => undefined);
       }
-      onStatus('只读公开分享链接已生成并复制');
+      onStatus(t('Read-only public link created and copied'));
     } catch (error) {
-      onStatus(error instanceof Error ? error.message : '创建分享链接失败');
+      onStatus(error instanceof Error ? error.message : t('Could not create share link'));
     }
   };
 
@@ -495,17 +508,17 @@ export function ItemDetail({
       await request(`/api/v1/items/${itemId}/share`, { method: 'DELETE' });
       setShareState({ enabled: false, share: null });
       setLastShareUrl('');
-      onStatus('公开分享链接已撤销');
+      onStatus(t('Public link revoked'));
     } catch (error) {
-      onStatus(error instanceof Error ? error.message : '撤销分享失败');
+      onStatus(error instanceof Error ? error.message : t('Could not revoke share link'));
     }
   };
 
   const relatedGroups: Array<[string, RelatedGroup[]]> = [
-    ['相似内容', related.similar],
-    ['可能相关', related.related],
-    ['重复内容', related.duplicates],
-    ['反向链接', related.backlinks]
+    [t('Similar items'), related.similar],
+    [t('Possibly related'), related.related],
+    [t('Duplicates'), related.duplicates],
+    [t('Backlinks'), related.backlinks]
   ];
   const relatedCount = relatedGroups.reduce((sum, [, entries]) => sum + entries.length, 0);
   const aiBadgeCount = suggestions.filter((s) => s.status === 'pending').length + relatedCount;
@@ -529,26 +542,27 @@ export function ItemDetail({
       >
         <div className="detail-topbar">
           <div className="detail-topbar-meta">
+            <LanguageSelect />
             <span className={`type-badge type-${item.type}`}>
               <Icon name={itemTypeIcon(item.type)} size={13} />
               <span>{typeLabel(item.type)}</span>
             </span>
-            <span className="meta-time">更新于 {formatRelativeDate(item.updatedAt)}</span>
+            <span className="meta-time">{formatRelativeDate(item.updatedAt, 'updated')}</span>
           </div>
 
           <div className="detail-topbar-actions">
             {!editing && (
               <button type="button" className="secondary-button btn-sm" onClick={() => setEditing(true)}>
                 <Icon name="edit" size={14} />
-                <span>编辑</span>
+                <span>{t('Edit')}</span>
               </button>
             )}
             <button
               type="button"
               className={`ghost-icon-btn ${item.isFavorite ? 'is-starred' : ''}`}
               onClick={toggleFavorite}
-              aria-label={item.isFavorite ? '取消收藏' : '收藏'}
-              title={item.isFavorite ? '已收藏' : '收藏'}
+              aria-label={item.isFavorite ? t('Remove from favorites') : t('Favorite')}
+              title={item.isFavorite ? t('Favorited') : t('Favorite')}
             >
               <Icon name={item.isFavorite ? 'star-filled' : 'star'} size={17} />
             </button>
@@ -556,8 +570,8 @@ export function ItemDetail({
               type="button"
               className={`ghost-icon-btn ${item.status === 'archived' ? 'is-active' : ''}`}
               onClick={toggleArchive}
-              aria-label={item.status === 'archived' ? '移出归档' : '归档'}
-              title={item.status === 'archived' ? '移出归档' : '归档'}
+              aria-label={item.status === 'archived' ? t('Unarchive') : t('Archive')}
+              title={item.status === 'archived' ? t('Unarchive') : t('Archive')}
             >
               <Icon name="archive" size={17} />
             </button>
@@ -565,8 +579,8 @@ export function ItemDetail({
               type="button"
               className="ghost-icon-btn is-danger"
               onClick={remove}
-              aria-label="删除笔记"
-              title="删除"
+              aria-label={t('Delete note')}
+              title={t('Delete')}
             >
               <Icon name="trash" size={16} />
             </button>
@@ -576,8 +590,8 @@ export function ItemDetail({
               type="button"
               className="ghost-icon-btn"
               onClick={onClose}
-              aria-label="关闭内容详情"
-              title="关闭 (Esc)"
+              aria-label={t('Close item details')}
+              title={t('Close (Esc)')}
             >
               <Icon name="close" size={18} />
             </button>
@@ -586,9 +600,9 @@ export function ItemDetail({
 
         <div className="detail-scroll">
           <header className="detail-hero">
-            <h2 id={detailTitleId}>{editing ? title || '未命名笔记' : item.title || '未命名笔记'}</h2>
+            <h2 id={detailTitleId}>{editing ? title || t('Untitled note') : item.title || t('Untitled note')}</h2>
             <div className="detail-hero-pills">
-              <span className="meta-chip">{format === 'markdown' ? 'Markdown' : format === 'code' ? '代码' : '纯文本'}</span>
+              <span className="meta-chip">{format === 'markdown' ? 'Markdown' : format === 'code' ? t('Code') : t('Plain text')}</span>
               <span className="meta-chip">
                 <Icon name="shield" size={11} />
                 {privacyLabel(privacyClass)}
@@ -596,7 +610,7 @@ export function ItemDetail({
               {item.sourceUrl && (
                 <a className="meta-chip is-link" href={item.sourceUrl} target="_blank" rel="noreferrer">
                   <Icon name="link" size={11} />
-                  <span>{item.sourceDomain || '打开来源'}</span>
+                  <span>{item.sourceDomain || t('Open source')}</span>
                   <Icon name="arrow-up-right" size={11} />
                 </a>
               )}
@@ -607,65 +621,65 @@ export function ItemDetail({
           </header>
 
           {editing ? (
-            <section className="detail-edit-surface" aria-label="编辑笔记">
+            <section className="detail-edit-surface" aria-label={t('Edit note')}>
               <div className="edit-banner">
-                <span>编辑模式 · 每次保存会生成新的历史版本</span>
-                <kbd className="kbd-chip">{shortcutModifier} S 保存</kbd>
+                <span>{t('Each save creates a new version.')}</span>
+                <kbd className="kbd-chip">{shortcutModifier} {t('S to save')}</kbd>
               </div>
 
               <label>
-                标题
+                {t('Title')}
                 <input
                   value={title}
                   onChange={(event) => setTitle(event.target.value)}
-                  placeholder="输入标题"
+                  placeholder={t('Enter a title')}
                 />
               </label>
 
               <div className="edit-two-col">
                 <label>
-                  内容格式
+                  {t('Format')}
                   <select value={format} onChange={(event) => setFormat(event.target.value)}>
                     <option value="markdown">Markdown</option>
-                    <option value="plain">纯文本</option>
-                    <option value="code">代码</option>
+                    <option value="plain">{t('Plain text')}</option>
+                    <option value="code">{t('Code')}</option>
                   </select>
                 </label>
                 <label>
-                  隐私处理范围
+                  {t('Privacy settings')}
                   <select
                     value={privacyClass}
                     onChange={(event) => setPrivacyClass(event.target.value as Item['privacyClass'])}
                   >
-                    <option value="standard">可按策略处理</option>
-                    <option value="sensitive">敏感内容</option>
-                    <option value="local_only">仅本机处理</option>
+                    <option value="standard">{t('Follow processing policy')}</option>
+                    <option value="sensitive">{t('Sensitive content')}</option>
+                    <option value="local_only">{t('Process locally only')}</option>
                   </select>
                 </label>
               </div>
 
               <label>
-                正文
+                {t('Body')}
                 <textarea
                   className="detail-editor"
                   value={body}
                   onChange={(event) => setBody(event.target.value)}
-                  placeholder="支持 Markdown 标题、列表、引用和代码块…"
+                  placeholder={t('Use Markdown headings, lists, quotes, and code blocks…')}
                 />
               </label>
 
               <div className="detail-edit-actions">
                 <button type="button" className="primary-button" disabled={saving} onClick={() => void saveEdit()}>
-                  {saving ? '保存中…' : '保存新版本'}
+                  {saving ? t('Saving…') : t('Save new version')}
                 </button>
                 <button type="button" className="secondary-button" disabled={saving} onClick={cancelEditing}>
-                  取消编辑
+                  {t('Cancel editing')}
                 </button>
               </div>
             </section>
           ) : (
             <>
-              <div className="detail-tabs" role="tablist" aria-label="详情分区">
+              <div className="detail-tabs" role="tablist" aria-label={t('Note sections')}>
                 <button
                   type="button"
                   role="tab"
@@ -674,7 +688,7 @@ export function ItemDetail({
                   onClick={() => setActiveTab('read')}
                 >
                   <Icon name="reader" size={14} />
-                  <span>正文阅读</span>
+                  <span>{t('Read note')}</span>
                 </button>
                 <button
                   type="button"
@@ -684,8 +698,8 @@ export function ItemDetail({
                   onClick={() => setActiveTab('ai')}
                 >
                   <Icon name="spark" size={14} />
-                  <span>AI & 关联</span>
-                  {aiBadgeCount > 0 && <span className="tab-count">{aiBadgeCount}</span>}
+                  <span>{t('AI & links')}</span>
+                  {aiBadgeCount > 0 && <span className="tab-count">{formatNumber(aiBadgeCount)}</span>}
                 </button>
                 <button
                   type="button"
@@ -695,8 +709,8 @@ export function ItemDetail({
                   onClick={() => setActiveTab('meta')}
                 >
                   <Icon name="history" size={14} />
-                  <span>整理 & 历史</span>
-                  <span className="tab-count">{detailsForItem.revisions.length}</span>
+                  <span>{t('Organize & history')}</span>
+                  <span className="tab-count">{formatNumber(detailsForItem.revisions.length)}</span>
                 </button>
               </div>
 
@@ -708,7 +722,7 @@ export function ItemDetail({
                         type="button"
                         className="ghost-xs"
                         onClick={() => void saveReaderPref(Math.max(13, readerFontSize - 1), readerSerif)}
-                        aria-label="减小字号"
+                        aria-label={t('Decrease font size')}
                       >
                         A−
                       </button>
@@ -717,7 +731,7 @@ export function ItemDetail({
                         type="button"
                         className="ghost-xs"
                         onClick={() => void saveReaderPref(Math.min(24, readerFontSize + 1), readerSerif)}
-                        aria-label="增大字号"
+                        aria-label={t('Increase font size')}
                       >
                         A＋
                       </button>
@@ -726,7 +740,7 @@ export function ItemDetail({
                         className="ghost-xs"
                         onClick={() => void saveReaderPref(readerFontSize, !readerSerif)}
                       >
-                        {readerSerif ? '衬线' : '无衬线'}
+                        {readerSerif ? t('Serif') : t('Sans serif')}
                       </button>
                     </div>
                     <div className="reader-control-group">
@@ -736,7 +750,7 @@ export function ItemDetail({
                         onClick={() => setShowHighlightInput((v) => !v)}
                       >
                         <Icon name="highlighter" size={13} />
-                        <span>批注高亮</span>
+                        <span>{t('Highlight')}</span>
                       </button>
                       <button
                         type="button"
@@ -744,7 +758,7 @@ export function ItemDetail({
                         onClick={() => void markAsRead()}
                       >
                         <Icon name="check" size={13} />
-                        <span>{item.readerStatus === 'read' ? '已读完' : '标记读完'}</span>
+                        <span>{item.readerStatus === 'read' ? t('Finished') : t('Mark as read')}</span>
                       </button>
                     </div>
                   </div>
@@ -753,15 +767,15 @@ export function ItemDetail({
                     <div className="summary-callout">
                       <div className="summary-callout-label">
                         <Icon name="spark" size={13} />
-                        <span>已确认摘要</span>
+                        <span>{t('Approved summary')}</span>
                       </div>
                       <p>{item.aiSummary}</p>
                     </div>
                   )}
 
                   {headings.length > 1 && (
-                    <nav className="reader-toc-box" aria-label="文章目录">
-                      <span className="section-label">目录</span>
+                    <nav className="reader-toc-box" aria-label={t('Article outline')}>
+                      <span className="section-label">{t('Outline')}</span>
                       <div className="reader-toc-links">
                         {headings.map((h) => (
                           <a key={h.id} href={`#${h.id}`} className={`toc-level-${h.level}`}>
@@ -788,15 +802,15 @@ export function ItemDetail({
                         autoFocus
                         value={highlightQuote}
                         onChange={(event) => setHighlightQuote(event.target.value)}
-                        placeholder="摘录一句值得复盘的原文片段…"
+                        placeholder={t('Paste a passage to revisit…')}
                       />
-                      <button type="submit" className="primary-button btn-sm">保存高亮</button>
+                      <button type="submit" className="primary-button btn-sm">{t('Save highlight')}</button>
                     </form>
                   )}
 
                   {detailsForItem.highlights.length > 0 && (
                     <section className="detail-subblock">
-                      <div className="section-label">高亮批注 · {detailsForItem.highlights.length}</div>
+                      <div className="section-label">{t('Highlights ·')} {formatNumber(detailsForItem.highlights.length)}</div>
                       <div className="highlight-cards">
                         {detailsForItem.highlights.map((hl) => (
                           <blockquote className="highlight-quote" key={hl.id}>
@@ -814,8 +828,8 @@ export function ItemDetail({
                   <section className="ai-org-card">
                     <div className="ai-org-head">
                       <div>
-                        <div className="section-label">AI 智能整理</div>
-                        <p className="muted small-copy">摘要、标签、主题、实体和行动项均先生成预览，由你确认后才写入。</p>
+                        <div className="section-label">{t('AI organization')}</div>
+                        <p className="muted small-copy">{t('Preview the summary, tags, topics, entities, and action items before applying them.')}</p>
                       </div>
                       <button
                         type="button"
@@ -824,12 +838,12 @@ export function ItemDetail({
                         disabled={generatingAi}
                       >
                         <Icon name="spark" size={14} />
-                        <span>{generatingAi ? '生成中…' : '生成建议'}</span>
+                        <span>{generatingAi ? t('Generating…') : t('Generate suggestions')}</span>
                       </button>
                     </div>
 
                     {suggestions.length === 0 ? (
-                      <p className="muted small-copy empty-inline">还没有整理建议，点击右上角「生成建议」体验可撤销 AI 整理。</p>
+                      <p className="muted small-copy empty-inline">{t('Select Generate suggestions to preview changes. You can undo them later.')}</p>
                     ) : (
                       <div className="suggestion-stack">
                         {suggestions.slice(0, 4).map((suggestion) => (
@@ -837,16 +851,16 @@ export function ItemDetail({
                             <div className="suggestion-card-header">
                               <span className={`status-pill status-${suggestion.status}`}>
                                 {suggestion.status === 'pending'
-                                  ? '待确认'
+                                  ? t('Pending review')
                                   : suggestion.status === 'accepted'
-                                  ? '已写入'
+                                  ? t('Applied')
                                   : suggestion.status === 'rejected'
-                                  ? '已拒绝'
-                                  : '已撤销'}
+                                  ? t('Rejected')
+                                  : t('Undone')}
                               </span>
                               <small className="mono-small">{suggestion.modelVersion}</small>
                             </div>
-                            <p className="suggestion-summary">{suggestion.payload.summary || '没有摘要建议'}</p>
+                            <p className="suggestion-summary">{suggestion.payload.summary || t('No summary suggested')}</p>
                             {(suggestion.payload.tags?.length ?? 0) > 0 && (
                               <div className="tag-row">
                                 {suggestion.payload.tags?.map((tag) => (
@@ -858,16 +872,16 @@ export function ItemDetail({
                               {suggestion.status === 'pending' && (
                                 <>
                                   <button type="button" className="primary-button btn-sm" onClick={() => commitOrganization(suggestion)}>
-                                    确认写入
+                                    {t('Apply')}
                                   </button>
                                   <button type="button" className="secondary-button btn-sm" onClick={() => rejectOrganization(suggestion)}>
-                                    拒绝
+                                    {t('Reject')}
                                   </button>
                                 </>
                               )}
                               {suggestion.status === 'accepted' && (
                                 <button type="button" className="link-button" onClick={() => revertOrganization(suggestion)}>
-                                  撤销这次写入
+                                  {t('Undo changes')}
                                 </button>
                               )}
                             </div>
@@ -879,7 +893,7 @@ export function ItemDetail({
 
                   {detailsForItem.entities && detailsForItem.entities.length > 0 && (
                     <section className="detail-subblock">
-                      <div className="section-label">已关联实体</div>
+                      <div className="section-label">{t('Linked entities')}</div>
                       <div className="tag-row">
                         {detailsForItem.entities.map((entity) => (
                           <span className="entity-pill" key={entity.id}>{entity.name}</span>
@@ -890,12 +904,12 @@ export function ItemDetail({
 
                   {detailsForItem.actionItems && detailsForItem.actionItems.length > 0 && (
                     <section className="detail-subblock">
-                      <div className="section-label">行动项</div>
+                      <div className="section-label">{t('Action items')}</div>
                       <div className="action-list">
                         {detailsForItem.actionItems.map((action) => (
                           <div className="action-row" key={action.id}>
                             <span className={action.status === 'done' ? 'action-done' : ''}>{action.text}</span>
-                            <span className="meta-chip">{action.status}</span>
+                            <span className="meta-chip">{action.status === 'done' ? t('Done') : action.status === 'dismissed' ? t('Dismissed') : t('To do')}</span>
                           </div>
                         ))}
                       </div>
@@ -903,9 +917,9 @@ export function ItemDetail({
                   )}
 
                   <section className="detail-subblock">
-                    <div className="section-label">关联图谱 · {relatedCount} 条</div>
+                    <div className="section-label">{t('Connections ·')} {formatNumber(relatedCount)}</div>
                     {relatedCount === 0 ? (
-                      <p className="muted small-copy empty-inline">暂无相似、重复或反向链接内容。</p>
+                      <p className="muted small-copy empty-inline">{t('No similar items, duplicates, or backlinks yet.')}</p>
                     ) : (
                       relatedGroups.map(([label, entries]) =>
                         entries.length > 0 ? (
@@ -918,8 +932,8 @@ export function ItemDetail({
                                 key={`${label}-${entry.id}`}
                                 onClick={() => onOpen(entry.id)}
                               >
-                                <span className="related-row-title">{entry.title || '未命名笔记'}</span>
-                                <small>{entry.sourceUrl || entry.relationType || '打开详情'}</small>
+                                <span className="related-row-title">{entry.title || t('Untitled note')}</span>
+                                <small>{entry.sourceUrl || relationLabel(entry.relationType)}</small>
                               </button>
                             ))}
                           </div>
@@ -933,7 +947,7 @@ export function ItemDetail({
               {activeTab === 'meta' && (
                 <div className="detail-tab-panel">
                   <section className="detail-subblock first">
-                    <div className="section-label">标签（点击即时切换）</div>
+                    <div className="section-label">{t('Tags (click to toggle)')}</div>
                     {allTags.length > 0 ? (
                       <div className="toggle-chip-grid">
                         {allTags.map((tag) => {
@@ -952,12 +966,12 @@ export function ItemDetail({
                         })}
                       </div>
                     ) : (
-                      <p className="muted small-copy">还没有标签，可在左侧「标签」页创建。</p>
+                      <p className="muted small-copy">{t('Create tags on the Tags page.')}</p>
                     )}
                   </section>
 
                   <section className="detail-subblock">
-                    <div className="section-label">集合（点击即时切换）</div>
+                    <div className="section-label">{t('Collections (click to toggle)')}</div>
                     {allCollections.length > 0 ? (
                       <div className="toggle-chip-grid">
                         {allCollections.map((col) => {
@@ -976,29 +990,29 @@ export function ItemDetail({
                         })}
                       </div>
                     ) : (
-                      <p className="muted small-copy">还没有集合，可在左侧「集合」页创建。</p>
+                      <p className="muted small-copy">{t('Create collections on the Collections page.')}</p>
                     )}
                   </section>
 
                   <section className="detail-subblock">
-                    <div className="section-label">单条只读公开分享</div>
-                    <p className="muted small-copy">默认关闭。开启后生成只读链接，随时可以撤销。</p>
+                    <div className="section-label">{t('Public read-only link')}</div>
+                    <p className="muted small-copy">{t('Sharing is off by default. You can revoke the link at any time.')}</p>
                     <div className="share-control-row">
                       {shareState.enabled ? (
                         <>
-                          <span className="status-pill status-accepted">已开启只读分享</span>
+                          <span className="status-pill status-accepted">{t('Read-only sharing enabled')}</span>
                           <button type="button" className="secondary-button btn-sm" onClick={createPublicShare}>
                             <Icon name="refresh" size={13} />
-                            <span>重新生成链接</span>
+                            <span>{t('Regenerate link')}</span>
                           </button>
                           <button type="button" className="danger-button btn-sm" onClick={revokePublicShare}>
-                            撤销分享
+                            {t('Revoke link')}
                           </button>
                         </>
                       ) : (
                         <button type="button" className="secondary-button btn-sm" onClick={createPublicShare}>
                           <Icon name="share" size={13} />
-                          <span>生成只读分享链接</span>
+                          <span>{t('Create read-only link')}</span>
                         </button>
                       )}
                     </div>
@@ -1010,11 +1024,11 @@ export function ItemDetail({
                           className="ghost-xs"
                           onClick={() => {
                             void navigator.clipboard?.writeText(lastShareUrl).catch(() => undefined);
-                            onStatus('分享链接已复制');
+                            onStatus(t('Link copied'));
                           }}
                         >
                           <Icon name="copy" size={13} />
-                          <span>复制</span>
+                          <span>{t('Copy')}</span>
                         </button>
                       </div>
                     )}
@@ -1022,7 +1036,7 @@ export function ItemDetail({
 
                   {detailsForItem.attachments.length > 0 && (
                     <section className="detail-subblock">
-                      <div className="section-label">附件 · {detailsForItem.attachments.length}</div>
+                      <div className="section-label">{t('Attachments ·')} {formatNumber(detailsForItem.attachments.length)}</div>
                       <div className="attachment-list">
                         {detailsForItem.attachments.map((attachment) => (
                           <a
@@ -1034,7 +1048,7 @@ export function ItemDetail({
                           >
                             <Icon name="paperclip" size={14} />
                             <span>{attachment.fileName}</span>
-                            <small>{Math.max(1, Math.round(attachment.byteSize / 1024))} KB</small>
+                            <small>{formatNumber(Math.max(1, Math.round(attachment.byteSize / 1024)))} KB</small>
                           </a>
                         ))}
                       </div>
@@ -1042,12 +1056,12 @@ export function ItemDetail({
                   )}
 
                   <section className="detail-subblock">
-                    <div className="section-label">版本历史 · {detailsForItem.revisions.length}</div>
+                    <div className="section-label">{t('Version history ·')} {formatNumber(detailsForItem.revisions.length)}</div>
                     <div className="revision-list">
                       {detailsForItem.revisions.slice(0, 10).map((revision) => (
                         <div className="revision-row" key={revision.id}>
-                          <span className="rev-badge">v{revision.revisionNumber}</span>
-                          <span className="rev-time">{new Date(revision.createdAt).toLocaleString('zh-CN')}</span>
+                          <span className="rev-badge">v{formatNumber(revision.revisionNumber)}</span>
+                          <span className="rev-time">{new Date(revision.createdAt).toLocaleString(locale)}</span>
                           <button
                             type="button"
                             className="link-button"
@@ -1057,7 +1071,7 @@ export function ItemDetail({
                               setEditing(true);
                             }}
                           >
-                            恢复到编辑器
+                            {t('Restore to editor')}
                           </button>
                         </div>
                       ))}

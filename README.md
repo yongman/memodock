@@ -24,11 +24,19 @@ docker compose config --quiet
 docker compose up -d --build --wait --wait-timeout 180
 ```
 
-1. Open [MemoDock](http://localhost:3000). Select **创建账户** and enter a display name, email and a password of 12–128 characters. The interface is in Simplified Chinese.
-2. In the inbox, save a note containing a distinctive phrase such as `orchard notebook`. Find it under **混合搜索** (hybrid search).
-3. Open **AI 问答** (Q&A), ask about the same phrase and select a citation to check its source.
+1. Open [MemoDock](http://localhost:3000). Select **Create account** and enter a display name, email and a password of 12–128 characters.
+2. In the inbox, save a note containing a distinctive phrase such as `orchard notebook`. Find it under **Hybrid search**.
+3. Open **AI Q&A**, ask about the same phrase and select a citation to check its source.
 
 The [health endpoint](http://localhost:3000/healthz) should return `"database":"ok"`. Use `docker compose ps -a` to inspect startup. The migration and bucket initialization containers exit with code 0 after setup. Stop with `docker compose down` to keep your volumes. Adding `-v` deletes the stored data.
+
+## Interface language
+
+Choose **English** or **简体中文** on the sign-in page, in the top bar, or under **Settings → Appearance & AI → Language**. A selector is also available inside note details and on public shares. Switching languages keeps unsaved edits, source text, citations, and queued captures intact. New local evidence answers use the selected language. External providers control the language of their responses.
+
+The Web app, installed PWA and standalone share example use the browser’s primary language on first use. Chinese selects Simplified Chinese and other languages default to English. An explicit choice takes precedence and is stored in `localStorage` for that browser and site. If storage is blocked, it lasts for the current page.
+
+In the Chromium clipper, open **⚙ → Language**. The extension starts with Chrome’s UI language and saves your choice immediately in `chrome.storage.local`, independently of the website. It applies to the popup, settings, toolbar title, and context menus. Chrome controls the extension listing and keyboard shortcut descriptions.
 
 ## Configuration
 
@@ -44,7 +52,7 @@ The [setup script](scripts/init-env.mjs) creates a private `.env` from [.env.exa
 | `AI_REQUEST_TIMEOUT_SECONDS` | Deadline per model request, including the response body. Accepts 1–600 whole seconds and defaults to 30. Set `600` for slow Ollama cold starts. |
 | `PROVIDER_ENCRYPTION_KEY`, `API_TOKEN_SECRET` | Keep these generated server secrets stable. The first is a 64-character hex key for encrypting account provider keys. The second is used to verify API tokens. |
 
-Under **设置** (Settings), select a provider in **外观与 AI 模型**. Your choice overrides the server default. In **隐私处理范围**, local-first mode keeps Q&A, evaluations and vector indexing on your MemoDock server. With cloud processing enabled and local-first off, `standard_only` (the default) allows only standard items to reach the provider. `all` also allows sensitive items. Both scopes exclude `local_only` items from cloud processing. All items still sync to your server.
+Under **Settings**, select a provider in **Appearance & AI**. Your choice overrides the server default. In **Privacy settings**, local-first mode keeps Q&A, evaluations and vector indexing on your MemoDock server. With cloud processing enabled and local-first off, `standard_only` (the default) allows only standard items to reach the provider. `all` also allows sensitive items. Both scopes exclude `local_only` items from cloud processing. All items still sync to your server.
 
 **For private evaluations, disable cloud processing and save the policy before starting a run.** Cloud Q&A and evaluations send the question itself along with eligible evidence. The item filter cannot redact private details you type into a question.
 
@@ -53,9 +61,9 @@ Under **设置** (Settings), select a provider in **外观与 AI 模型**. Your 
 ### Chrome and Edge
 
 1. Enable developer mode at `chrome://extensions` or `edge://extensions` and load [extension/](extension/) as an unpacked Manifest V3 extension.
-2. Create a token in **设置 → 开放 API Token** and copy it when it appears. In the extension options, enter the token and the server root. Use `http://localhost:3000` for local Compose or `http://localhost:4000` for the host API. Grant access to that origin.
-3. Open `https://example.com/`, choose **仅 URL** in the popup and look for **Example Domain** in your inbox. You can also save the full page (**整页正文**) or select text and choose **保存选区到 MemoDock** from the context menu. All three work without a publication date.
-4. If a capture previously failed because the date was missing, upgrade the API and click **重试失败项** in the popup to replay the queued entry. The item endpoint currently skips screenshot attachments. See the [clipper guide](extension/README.md) for saved fields and shortcuts.
+2. Create a token in **Settings → API tokens** and copy it when it appears. In the extension options, enter the token and the server root. Use `http://localhost:3000` for local Compose or `http://localhost:4000` for the host API. Grant access to that origin.
+3. Open `https://example.com/`, choose **URL only** in the popup and look for **Example Domain** in your inbox. You can also save the full page (**Full page**) or select text and choose **Save selection to MemoDock** from the context menu. All three work without a publication date.
+4. If a capture previously failed because the date was missing, upgrade the API and click **Retry failed items** in the popup to replay the queued entry. The item endpoint currently skips screenshot attachments. See the [clipper guide](extension/README.md) for saved fields and shortcuts.
 
 ### Android and PWA
 
@@ -65,9 +73,9 @@ Open the HTTPS deployment in Android Chrome, install the web app from the browse
 
 Compose runs migration `005_agent_memories.sql` on upgrade. For a host install run `npm run migrate` before restarting the API. The migration adds an empty table and an owner index. Existing notes and API tokens keep their current permissions.
 
-1. In **设置 → 开放 API Token**, choose **MCP · 笔记与 Agent 记忆**, name the client and click **创建 Token**. Copy the token once into the client's secret store. **撤销** disables it on the next request. Use a separate token for each trusted client.
+1. In **Settings → API tokens**, choose **MCP · Notes and agent memories**, name the client and click **Create token**. Copy the token once into the client's secret store. **Revoke** disables it on the next request. Use a separate token for each trusted client.
 2. Connect with stateless **Streamable HTTP** at `http://localhost:3000/api/v1/mcp` (direct API port `4000`). Every POST requires `Authorization: Bearer <token>` with the dedicated `mcp` scope. Use HTTPS for remote connections. If the client sends `Origin`, it must match `WEB_ORIGIN` or `PUBLIC_APP_ORIGIN`.
-3. This grants read, write and delete access to all of your `note` items, including archived, sensitive and local-only notes, and your agent memories. The client controls where it sends the data it reads. Agents on one account share memories. Manage them in **Agent 记忆**. Memory text lives outside note lists, hybrid search, Q&A and note exports. Deleting a memory or its account permanently removes the corresponding memory data.
+3. This grants read, write and delete access to all of your `note` items, including archived, sensitive and local-only notes, and your agent memories. The client controls where it sends the data it reads. Agents on one account share memories. Manage them in **Agent memories**. Memory text lives outside note lists, hybrid search, Q&A and note exports. Deleting a memory or its account permanently removes the corresponding memory data.
 
 For example, in VS Code's `mcp.json` use a password prompt.
 
@@ -168,6 +176,8 @@ npm run build
 
 `npm test` skips database integration cases by default. To include them, export `DATABASE_URL` for a migrated test database and `PROVIDER_ENCRYPTION_KEY` from your test `.env`, then run `MEMODOCK_INTEGRATION_TESTS=1 npm test`. PWA and clipper tests check code and manifests. Device installation and Android system sharing require separate browser checks.
 
+To check both languages on desktop and mobile, run `CHROMIUM_PATH=/path/to/chromium node scripts/language-smoke.mjs` on a disposable instance. Set `SMOKE_BASE_URL` to the web origin if it differs from `http://localhost:3000`. The script creates temporary accounts and read-only shares, then deletes each test account.
+
 Run `CHROMIUM_PATH=/path/to/chromium node scripts/memory-smoke.mjs` against a disposable Compose instance to exercise token creation, revocation and memory management at desktop and mobile widths. `SMOKE_BASE_URL` defaults to `http://localhost:3000`. The script removes its test account.
 
 For a disposable full Compose instance, run the following checks. The smoke script creates a test account, retries the same capture, verifies search and citations, then deletes the item. Set `SMOKE_BASE_URL` if you changed the web port.
@@ -179,7 +189,7 @@ docker compose run --rm --no-deps -T --entrypoint /bin/sh storage-init < scripts
 
 ### API integration
 
-Create a scoped token under **设置 → 开放 API Token**. The full token appears once. Export it as `MEMODOCK_TOKEN` in your shell. This example needs `items:write` and uses a fresh idempotency key. Reuse the same key when retrying the same capture.
+Create a scoped token under **Settings → API tokens**. The full token appears once. Export it as `MEMODOCK_TOKEN` in your shell. This example needs `items:write` and uses a fresh idempotency key. Reuse the same key when retrying the same capture.
 
 ```bash
 capture_id=$(node -p 'crypto.randomUUID()')

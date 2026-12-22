@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
+import { strFromU8, unzipSync } from 'fflate';
 import { makeCapturePayload, toApiItemRequest } from '../../../extension/src/common.js';
 import { buildApp } from '../src/server.js';
 import { pool } from '../src/db.js';
@@ -167,6 +168,20 @@ test('API capture, idempotency, hybrid search, citations and deletion cleanup', 
     assert.equal(zipExport.statusCode, 200);
     assert.equal(zipExport.headers['content-type'], 'application/zip');
     assert.deepEqual([...zipExport.rawPayload.subarray(0, 2)], [0x50, 0x4b]);
+    const originalMarkdown = strFromU8(unzipSync(zipExport.rawPayload)['memodock.md']);
+    assert.ok(originalMarkdown.includes(`来源：${payload.sourceUrl}\n创建时间：`));
+
+    const backup = await app.inject({
+      method: 'GET',
+      url: '/api/v1/account/backup?format=zip&language=en',
+      headers: { cookie: sessionCookie }
+    });
+    assert.equal(backup.statusCode, 200);
+    const files = unzipSync(backup.rawPayload);
+    const markdown = strFromU8(files['memodock.md']);
+    assert.equal(markdown, originalMarkdown.replace('来源：', 'Source: ').replace('创建时间：', 'Created: '));
+    assert.ok(markdown.endsWith(payload.body));
+    assert.equal(JSON.parse(strFromU8(files['memodock.json'])).items[0].body, payload.body);
 
     const answer = await app.inject({
       method: 'POST',

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildCapture, createCaptureKey, normalizeUrl } from "../public/lib/capture.js";
+import { buildCapture, captureToFormData, createCaptureKey, legacyUntitledKeys, normalizeUrl } from "../public/lib/capture.js";
 
 test("normalizes URLs for duplicate detection", () => {
   assert.equal(normalizeUrl(" HTTPS://Example.COM:443/article#comments "), "https://example.com/article");
@@ -11,6 +11,21 @@ test("uses a stable idempotency key for equivalent captures", () => {
   const first = createCaptureKey({ title: "A", body: "Text", sourceUrl: "https://EXAMPLE.com:443/a#x" });
   const second = createCaptureKey({ title: "A", body: "Text", sourceUrl: "https://example.com/a" });
   assert.equal(first, second);
+});
+
+test("attachment-only captures keep display labels out of the key and sync payload", () => {
+  const files = [new File(["pdf"], "memo.pdf")];
+  const capture = buildCapture({ title: " ", files });
+  assert.equal(capture.idempotencyKey, createCaptureKey({ attachments: files }));
+  assert.equal(captureToFormData(capture).get("title"), "");
+  for (const title of ["未命名记录", "Untitled item"]) {
+    const literal = buildCapture({ title, files });
+    assert.equal(literal.titleProvided, true);
+    assert.equal(captureToFormData(literal).get("title"), title);
+    assert.notEqual(literal.idempotencyKey, capture.idempotencyKey);
+    assert.ok(legacyUntitledKeys(capture).includes(literal.idempotencyKey));
+    assert.deepEqual(legacyUntitledKeys(literal), []);
+  }
 });
 
 test("builds a share capture with attachment metadata", () => {

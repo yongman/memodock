@@ -1,3 +1,4 @@
+import { t, useLocale, updateDocument } from './i18n.js';
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { applyTheme, loadThemeMode, request } from './api.js';
@@ -6,9 +7,11 @@ import { AuthPanel, PublicSharePage } from './pages/AuthAndShare.js';
 import type { User } from './types.js';
 import './styles.css';
 
+updateDocument();
 applyTheme(loadThemeMode());
 
 function Root() {
+  useLocale();
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
   const shareToken = location.pathname.match(/^\/share\/(mds_[a-f0-9]{64})$/)?.[1];
@@ -30,7 +33,7 @@ function Root() {
     return (
       <div className="loading-screen">
         <span className="palette-spinner" />
-        <span>正在连接知迹 · MemoDock…</span>
+        <span>{t('Connecting to MemoDock…')}</span>
       </div>
     );
   }

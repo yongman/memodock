@@ -1,3 +1,5 @@
+import { t, locale, RequestError, type Message } from '../i18n.js';
+import { LanguageSelect } from '../components/LanguageSelect.js';
 import { FormEvent, useEffect, useState } from 'react';
 import { request } from '../api.js';
 import { BrandLogo, Icon } from '../components/Icons.js';
@@ -9,7 +11,7 @@ export function AuthPanel({ onLogin }: { onLogin: (user: User) => void }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [displayName, setDisplayName] = useState('');
-  const [error, setError] = useState('');
+  const [error, setError] = useState<Message | ''>('');
   const [submitting, setSubmitting] = useState(false);
 
   const submit = async (event: FormEvent) => {
@@ -24,7 +26,7 @@ export function AuthPanel({ onLogin }: { onLogin: (user: User) => void }) {
       });
       onLogin(data.user);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '请求失败');
+      setError(err instanceof RequestError ? err.source : 'Request failed');
     } finally {
       setSubmitting(false);
     }
@@ -34,16 +36,17 @@ export function AuthPanel({ onLogin }: { onLogin: (user: User) => void }) {
     <main className="auth-shell">
       <div className="auth-layout">
         <section className="auth-card">
+          <LanguageSelect />
           <div className="auth-brand">
             <BrandLogo size={34} />
             <div>
-              <div className="brand-title">知迹 · MemoDock</div>
-              <small className="brand-tagline">个人知识港湾</small>
+              <div className="brand-title">{t('MemoDock')}</div>
+              <small className="brand-tagline">{t('Your personal knowledge base')}</small>
             </div>
           </div>
 
-          <h1>把值得回来的内容，停靠在一个地方。</h1>
-          <p className="auth-lead">捕获优先、来源可追溯、AI 可解释、数据完全由你掌控。</p>
+          <h1>{t('Keep what’s worth coming back to.')}</h1>
+          <p className="auth-lead">{t('Capture ideas, trace sources, and see the evidence behind AI answers. You control your data.')}</p>
 
           <div className="auth-mode-tabs" role="tablist">
             <button
@@ -53,7 +56,7 @@ export function AuthPanel({ onLogin }: { onLogin: (user: User) => void }) {
               className={mode === 'login' ? 'auth-tab active' : 'auth-tab'}
               onClick={() => { setMode('login'); setError(''); }}
             >
-              登录
+              {t('Sign in')}
             </button>
             <button
               type="button"
@@ -62,24 +65,24 @@ export function AuthPanel({ onLogin }: { onLogin: (user: User) => void }) {
               className={mode === 'register' ? 'auth-tab active' : 'auth-tab'}
               onClick={() => { setMode('register'); setError(''); }}
             >
-              创建账户
+              {t('Create account')}
             </button>
           </div>
 
           <form onSubmit={submit}>
             {mode === 'register' && (
               <label>
-                显示名称
+                {t('Display name')}
                 <input
                   autoComplete="name"
                   value={displayName}
                   onChange={(event) => setDisplayName(event.target.value)}
-                  placeholder="例如 Ray"
+                  placeholder={t('For example, Ray')}
                 />
               </label>
             )}
             <label>
-              邮箱
+              {t('Email')}
               <input
                 required
                 autoComplete="email"
@@ -90,7 +93,7 @@ export function AuthPanel({ onLogin }: { onLogin: (user: User) => void }) {
               />
             </label>
             <label>
-              密码
+              {t('Password')}
               <input
                 required
                 minLength={12}
@@ -98,19 +101,19 @@ export function AuthPanel({ onLogin }: { onLogin: (user: User) => void }) {
                 type="password"
                 value={password}
                 onChange={(event) => setPassword(event.target.value)}
-                placeholder="至少 12 位字符"
+                placeholder={t('At least 12 characters')}
               />
             </label>
-            {error && <p className="error-banner" role="alert">{error}</p>}
+            {error && <p className="error-banner" role="alert">{t(error)}</p>}
             <button type="submit" className="primary-button wide" disabled={submitting}>
-              {submitting ? '正在验证…' : mode === 'login' ? '进入知迹工作台' : '创建个人知识库'}
+              {submitting ? t('Verifying…') : mode === 'login' ? t('Open MemoDock') : t('Create my library')}
             </button>
           </form>
 
           <div className="auth-pillars">
-            <span><Icon name="inbox" size={13} /> 离线可捕获</span>
-            <span><Icon name="search" size={13} /> 全文 + 向量</span>
-            <span><Icon name="shield" size={13} /> 本地优先隐私</span>
+            <span><Icon name="inbox" size={13} /> {t('Offline capture')}</span>
+            <span><Icon name="search" size={13} /> {t('Full-text + vector')}</span>
+            <span><Icon name="shield" size={13} /> {t('Local-first privacy')}</span>
           </div>
         </section>
       </div>
@@ -126,31 +129,32 @@ export function PublicSharePage({ token }: { token: string }) {
     sourceDomain?: string | null;
     createdAt: string;
   } | null>(null);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<Message | ''>('');
 
   useEffect(() => {
     request(`/api/v1/public/shares/${token}`)
       .then((data) => setShare(data.share))
-      .catch((reason) => setError(reason instanceof Error ? reason.message : '分享已失效'));
+      .catch((reason) => setError(reason instanceof RequestError ? reason.source : 'This link has expired'));
   }, [token]);
 
   if (error) {
     return (
       <main className="auth-shell">
         <section className="auth-card">
+          <LanguageSelect />
           <div className="auth-brand">
             <BrandLogo size={32} />
-            <div className="brand-title">知迹 · MemoDock</div>
+            <div className="brand-title">{t('MemoDock')}</div>
           </div>
-          <h1>分享不可用</h1>
-          <p className="muted">{error}</p>
+          <h1>{t('Share unavailable')}</h1>
+          <p className="muted">{t(error)}</p>
         </section>
       </main>
     );
   }
 
   if (!share) {
-    return <div className="loading-screen"><span className="palette-spinner" /><span>正在读取公开内容…</span></div>;
+    return <div className="loading-screen"><span className="palette-spinner" /><span>{t('Loading shared item…')}</span></div>;
   }
 
   return (
@@ -159,14 +163,15 @@ export function PublicSharePage({ token }: { token: string }) {
         <div className="share-header">
           <div className="auth-brand">
             <BrandLogo size={28} />
-            <div className="brand-title">知迹 · MemoDock</div>
+            <div className="brand-title">{t('MemoDock')}</div>
           </div>
-          <span className="meta-chip">只读公开分享</span>
+          <LanguageSelect />
+          <span className="meta-chip">{t('Read-only public share')}</span>
         </div>
 
-        <h1>{share.title || '未命名笔记'}</h1>
+        <h1>{share.title || t('Untitled note')}</h1>
         <p className="share-meta">
-          {share.sourceDomain ?? 'MemoDock'} · {new Date(share.createdAt).toLocaleString('zh-CN')}
+          {share.sourceDomain ?? 'MemoDock'} · {new Date(share.createdAt).toLocaleString(locale)}
         </p>
 
         <div className="share-body-wrap">
@@ -176,7 +181,7 @@ export function PublicSharePage({ token }: { token: string }) {
         {share.sourceUrl && (
           <a className="meta-chip is-link share-source-link" href={share.sourceUrl} target="_blank" rel="noreferrer">
             <Icon name="link" size={13} />
-            <span>查看原文来源</span>
+            <span>{t('View original source')}</span>
             <Icon name="arrow-up-right" size={13} />
           </a>
         )}
