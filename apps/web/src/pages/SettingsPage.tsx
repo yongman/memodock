@@ -3,24 +3,30 @@ import { LanguageSelect } from '../components/LanguageSelect.js';
 import { FormEvent, useEffect, useState } from 'react';
 import { apiBase, request } from '../api.js';
 import { Icon } from '../components/Icons.js';
+import { McpSettings } from './McpSettings.js';
 import type { PrivacyPolicy, ProviderSetting, ThemeMode, User } from '../types.js';
 
 type SettingsTab = 'ai' | 'privacy' | 'tokens' | 'data' | 'account';
 
 export function SettingsPage({
   user,
+  showMcp,
+  onNavigate,
   theme,
   onThemeChange,
   onStatus,
   onDeleted
 }: {
   user: User;
+  showMcp: boolean;
+  onNavigate: (view: 'settings' | 'mcp') => void;
   theme: ThemeMode;
   onThemeChange: (mode: ThemeMode) => void;
   onStatus: (message: string) => void;
   onDeleted: () => void;
 }) {
-  const [tab, setTab] = useState<SettingsTab>('ai');
+  const [selectedTab, setTab] = useState<SettingsTab>('ai');
+  const tab = showMcp ? 'mcp' : selectedTab;
   const [providers, setProviders] = useState<ProviderSetting[]>([]);
   const [serverDefault, setServerDefault] = useState<Pick<ProviderSetting, 'provider' | 'baseUrl' | 'model'> | null>(null);
   const [providerReady, setProviderReady] = useState(false);
@@ -168,9 +174,15 @@ export function SettingsPage({
     }
   };
 
-  const tabs: Array<[SettingsTab, string]> = [
+  function selectTab(key: SettingsTab | 'mcp') {
+    if (key !== 'mcp') setTab(key);
+    onNavigate(key === 'mcp' ? 'mcp' : 'settings');
+  }
+
+  const tabs: Array<[SettingsTab | 'mcp', string]> = [
     ['ai', t('Appearance & AI')],
     ['privacy', t('Privacy settings')],
+    ['mcp', 'MCP'],
     ['tokens', t('API tokens')],
     ['data', t('Import & export')],
     ['account', t('Account security')]
@@ -203,7 +215,7 @@ export function SettingsPage({
             role="tab"
             aria-selected={tab === key}
             className={tab === key ? 'filter-pill active' : 'filter-pill'}
-            onClick={() => setTab(key)}
+            onClick={() => selectTab(key)}
           >
             {label}
           </button>
@@ -380,6 +392,19 @@ export function SettingsPage({
             </div>
           </form>
         </section>
+      )}
+
+      {tab === 'mcp' && (
+        <McpSettings
+          onStatus={onStatus}
+          onOpenTokens={() => {
+            onStatus('');
+            setTokenType('mcp');
+            setNewToken('');
+            selectTab('tokens');
+            window.scrollTo(0, 0);
+          }}
+        />
       )}
 
       {tab === 'tokens' && (

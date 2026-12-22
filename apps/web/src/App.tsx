@@ -25,6 +25,8 @@ import { SettingsPage } from './pages/SettingsPage.js';
 import { DiscoveryPage, EvaluationsPage, ReviewPage, SmartViewsPage } from './pages/WorkspacePages.js';
 import type { Item, ThemeMode, User, View } from './types.js';
 
+const mcpHash = '#settings/mcp';
+
 function SyncIndicator({ offline }: { offline: boolean }) {
   const queued = loadQueue().length;
   return (
@@ -224,7 +226,8 @@ export function App({
   onAccountDeleted: () => void;
 }) {
   const locale = useLocale();
-  const [active, setActive] = useState<View>('inbox');
+  const [route, setRoute] = useState<View | 'mcp'>(() => location.hash === mcpHash ? 'mcp' : 'inbox');
+  const active = route === 'mcp' ? 'settings' : route;
   const [items, setItems] = useState<Item[]>(cachedItems);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [status, setStatus] = useState('');
@@ -304,18 +307,30 @@ export function App({
     };
   }, [loadItems]);
 
-  const onNavigate = useCallback((view: View) => {
-    setActive(view);
+  const onNavigate = useCallback((view: View | 'mcp') => {
+    if (view === 'mcp' && location.hash !== mcpHash) {
+      history.pushState(null, '', mcpHash);
+    } else if (view !== 'mcp' && location.hash === mcpHash) {
+      history.pushState({ view }, '', location.pathname + location.search);
+    }
+    setRoute(view);
     setSelectedId(null);
     setMobileMenuOpen(false);
   }, []);
 
+  useEffect(() => {
+    const followHash = (event: HashChangeEvent) => {
+      if (location.hash === mcpHash) onNavigate('mcp');
+      else if (new URL(event.oldURL).hash === mcpHash) onNavigate(history.state?.view ?? 'settings');
+    };
+    window.addEventListener('hashchange', followHash);
+    return () => window.removeEventListener('hashchange', followHash);
+  }, [onNavigate]);
+
   const triggerQuickCapture = useCallback(() => {
-    setActive('inbox');
-    setSelectedId(null);
-    setMobileMenuOpen(false);
+    onNavigate('inbox');
     setComposerFocusSignal((n) => n + 1);
-  }, []);
+  }, [onNavigate]);
 
   const openDetail = useCallback((id: string, trigger?: HTMLElement) => {
     if (!selectedId) {
@@ -432,10 +447,9 @@ export function App({
 
   const openSearchWithQuery = useCallback((query: string) => {
     setSearchSeed(query);
-    setActive('search');
-    setSelectedId(null);
+    onNavigate('search');
     window.setTimeout(() => window.dispatchEvent(new CustomEvent('memodock:search:query', { detail: query })), 0);
-  }, []);
+  }, [onNavigate]);
 
   const page = useMemo(() => {
     if (active === 'search') return <SearchPage initialQuery={searchSeed} onOpen={openDetail} onStatus={showStatus} />;
@@ -454,6 +468,8 @@ export function App({
       return (
         <SettingsPage
           user={user}
+          showMcp={route === 'mcp'}
+          onNavigate={onNavigate}
           theme={theme}
           onThemeChange={setTheme}
           onStatus={showStatus}
@@ -491,6 +507,8 @@ export function App({
   }, [
     locale,
     active,
+    route,
+    onNavigate,
     items,
     selectedId,
     loadingItems,
