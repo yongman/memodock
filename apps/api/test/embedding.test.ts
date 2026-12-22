@@ -18,6 +18,7 @@ test('search text normalization removes control characters and bounds input', ()
 
 test('Chinese question terms preserve distinct qualifiers and skip broad or truncated queries', () => {
   assert.deepEqual(chineseQuestionTerms('请问 MemoDock 的备份时间是什么时候？'), ['memodock', '备份']);
+  assert.deepEqual(chineseQuestionTerms('这条资料的 URL 是什么？'), ['资料', 'url']);
   assert.deepEqual(chineseQuestionTerms('海棠计划什么时候上线？'), ['海棠', '计划', '上线']);
   assert.deepEqual(chineseQuestionTerms('请总结一下我的笔记'), []);
   assert.deepEqual(chineseQuestionTerms('When will the project launch?'), []);
@@ -30,5 +31,7 @@ test('Chinese questions retain identifiers and distinguish date phrases from top
   assert.deepEqual(chineseQuestionTerms('请问C#怎么安装？'), ['c#', '安装']);
   assert.deepEqual(chineseQuestionTerms('订单A-1234几号到？'), ['订单', 'a-1234', '到']);
   assert.deepEqual(chineseQuestionTerms('发布会什么时候会开始？'), ['发布', '会', '开始']);
+  assert.deepEqual(chineseQuestionTerms('发布会在什么时候开始？'), ['发布', '会', '开始']);
+  assert.deepEqual(chineseQuestionTerms('海棠计划会在哪天上线？'), ['海棠', '计划', '上线']);
   assert.deepEqual(chineseQuestionTerms('海棠计划哪天开会？'), ['海棠', '计划', '开会']);
 });

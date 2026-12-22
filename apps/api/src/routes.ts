@@ -185,9 +185,13 @@ function bodyFromRequest(request: FastifyRequest) {
 }
 
 async function findEvidence(ownerId: string, input: SearchInput) {
-  const terms = chineseQuestionTerms(input.q ?? '');
-  // Full-text search and embeddings can also lose distinguishing punctuation.
+  const question = input.q ?? '';
+  const terms = chineseQuestionTerms(question);
+  // Full-text search drops punctuation from identifiers, including standalone
+  // queries like C++ that do not go through Chinese segmentation.
   const identifiers = terms.filter(term => evidenceIdentifier.test(term));
+  const keyword = question.replace(/[?？]$/, '').toLowerCase();
+  if (keyword.match(evidenceIdentifier)?.[0] === keyword) identifiers.push(keyword);
   let rows = await findItems(ownerId, input, identifiers);
   if (!rows.length && terms.length) {
     rows = await findItems(ownerId, { ...input, q: undefined }, terms);

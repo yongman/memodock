@@ -59,7 +59,12 @@ export const evidenceIdentifier = /([a-z0-9_+#]+(?:[./-][a-z0-9_+#]+)*)/;
 export function chineseQuestionTerms(question: string) {
   // Keep the original search for long prompts. A prefix could omit a qualifier.
   if (question.length > 500) return [];
-  const query = normalizeSearchText(question).toLowerCase().replace(/哪一天|哪天|几号/g, '什么时候');
+  const query = normalizeSearchText(question).toLowerCase()
+    .replace(/哪一天|哪天|几号/g, '什么时候')
+    .replace(/[这那][条篇](?=资料|笔记|记录|内容|文章)/g, '')
+    // Only collapse the auxiliary in a release or delivery question. ICU
+    // also splits nouns such as 发布会 into 发布 and 会.
+    .replace(/会在(?=(?:什么时候|何时)(?:上线|发布|发货|到达|交付))/g, '');
   if (!/\p{Script=Han}/u.test(query)) return [];
   const terms = new Set<string>();
   for (const part of query.split(evidenceIdentifier)) {
@@ -70,7 +75,6 @@ export function chineseQuestionTerms(question: string) {
     let afterWhen = false;
     for (const { segment, isWordLike } of chineseWords.segment(part)) {
       if (!isWordLike) continue;
-      // Only discard the auxiliary 会 following a date question. Keep 发布会 and 会议.
       if (!questionWords.has(segment) && !(afterWhen && segment === '会')) terms.add(segment);
       afterWhen = segment === '什么时候' || segment === '何时';
     }

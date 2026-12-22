@@ -247,7 +247,7 @@ test('Chinese questions retrieve scoped evidence before applying model privacy r
   assert.equal(prompts.length, 4);
 });
 
-test('Chinese Q&A and evaluations match complete identifiers and date questions over HTTP', { skip: !enabled }, async t => {
+async function chatFixture(t: test.TestContext) {
   const app = await buildApp();
   const owner = await register(app, 'Identifiers');
   const headers = { cookie: owner.cookie, 'x-csrf-token': owner.csrfToken };
@@ -273,22 +273,103 @@ test('Chinese Q&A and evaluations match complete identifiers and date questions 
     assert.ok(result.statusCode < 300, result.body);
     return result.json();
   };
-  const add = async (title: string, body: string): Promise<string> => {
-    const result = await post('/api/v1/items', { title, body });
+  const add = async (title: string, body: string, privacyClass = 'standard'): Promise<string> => {
+    const result = await post('/api/v1/items', { title, body, privacyClass });
     return result.item.id;
   };
-  const order = await add('订单1234', '明天发货。');
-  await add('Email项目', '明天上线。');
-  await add('Chrome', '安装步骤。');
   const saved = await app.inject({
     method: 'PUT', url: '/api/v1/settings/providers/custom', headers,
     payload: { baseUrl: `http://127.0.0.1:${address.port}`, model: 'fixture-model', action: 'activate' }
   });
   assert.equal(saved.statusCode, 200);
-  const ask = (question: string) => post('/api/v1/ai/ask', { question });
+  const ask = (question: string, view = 'all') => post('/api/v1/ai/ask', { question, view });
+  const evaluate = async (questions: string[]) => {
+    const { setId } = await post('/api/v1/evaluations/sets/import', {
+      name: randomUUID(), questions: questions.map(question => ({ question }))
+    });
+    const { runId } = await post('/api/v1/evaluations/runs', { setId });
+    const detail = await app.inject({ method: 'GET', url: `/api/v1/evaluations/runs/${runId}`, headers });
+    assert.equal(detail.statusCode, 200);
+    assert.equal(detail.json().results.length, questions.length);
+    return detail.json().results;
+  };
+  return { add, ask, evaluate, prompts };
+}
+
+test('a local hash collision cannot supply evidence or hide relevant notes', { skip: !enabled }, async t => {
+  const { add, ask, evaluate, prompts } = await chatFixture(t);
+  const question = '隐私探针什么时候上线？';
+  await add('Chrome安装方法', '下载并安装浏览器。');
+  const missing = await ask(question);
+  assert.equal(prompts.length, 0);
+  assert.equal(missing.processing.localReason, 'no_evidence');
+  assert.deepEqual(missing.message.citations, []);
+  for (const literal of ['%', '_', '-missing']) {
+    assert.equal((await ask(literal)).processing.localReason, 'no_evidence');
+  }
+  const [empty] = await evaluate([question]);
+  assert.deepEqual(empty.retrievedItemIds, []);
+  assert.deepEqual(empty.citations, []);
+  assert.equal(prompts.length, 0);
+
+  const local = await add('隐私探针', 'LOCAL_ONLY_SENTINEL 隐私探针仅本机内容明天上线。', 'local_only');
+  const sensitive = await add('隐私探针', 'SENSITIVE_SENTINEL 隐私探针敏感内容明天上线。', 'sensitive');
+  const restricted = await ask(question);
+  assert.equal(restricted.processing.localReason, 'private_evidence');
+  assert.equal(restricted.processing.retrievedCount, 2);
+  assert.equal(restricted.processing.policyAllowedCount, 0);
+  assert.equal(prompts.length, 0);
+
+  const standard = await add('隐私探针', '隐私探针标准内容明天上线。');
+  assert.equal((await ask(question, 'favorites')).processing.localReason, 'no_evidence');
+  assert.equal(prompts.length, 0);
+  const answer = await ask(question);
+  assert.equal(answer.processing.retrievedCount, 3);
+  assert.equal(answer.processing.policyAllowedCount, 1);
+  assert.equal(prompts.length, 1);
+  assert.deepEqual(answer.message.citations.map((c: { itemId: string }) => c.itemId), [standard]);
+  const [result] = await evaluate([question]);
+  assert.deepEqual(new Set(result.retrievedItemIds), new Set([standard, sensitive, local]));
+  assert.deepEqual(result.citations.map((c: { itemId: string }) => c.itemId), [standard]);
+  assert.equal(prompts.length, 2);
+  for (const prompt of prompts) {
+    assert.match(prompt, /隐私探针标准内容明天上线/);
+    assert.doesNotMatch(prompt, /Chrome|浏览器|SENTINEL/);
+  }
+});
+
+test('starter questions need evidence for at least one of the requested topics', { skip: !enabled }, async t => {
+  const { add, ask, prompts } = await chatFixture(t);
+  const tasks = '我最近记录了哪些关键决策或待办？';
+  const architecture = '帮我总结关于架构或技术选型的笔记';
+  await add('示例', 'Redis');
+  await add('生活', '今天下雨。');
+  for (const question of [tasks, architecture]) {
+    assert.equal((await ask(question)).processing.localReason, 'no_evidence');
+  }
+  assert.equal(prompts.length, 0);
+  const todo = await add('会议纪要', '待办：周五寄出合同。');
+  const design = await add('设计说明', '系统架构分为客户端和服务端。');
+  for (const [question, id] of [
+    [tasks, todo], [architecture, design],
+    ['What decisions or tasks have I recorded recently?', todo],
+    ['Summarize my notes on architecture and technology choices.', design]
+  ]) {
+    const result = await ask(question);
+    assert.deepEqual(result.message.citations.map((c: { itemId: string }) => c.itemId), [id]);
+    assert.doesNotMatch(prompts.at(-1)!, /Redis|下雨/);
+  }
+  assert.equal(prompts.length, 4);
+});
+
+test('Chinese Q&A and evaluations match complete identifiers and date questions over HTTP', { skip: !enabled }, async t => {
+  const { add, ask, evaluate, prompts } = await chatFixture(t);
+  const order = await add('订单1234', '明天发货。');
+  await add('Email项目', '明天上线。');
+  await add('Chrome', '安装步骤。');
   const projectQuestion = 'AI项目什么时候上线？';
   const cppQuestion = '请问C++怎么安装？';
-  const misses = ['订单123什么时候发货？', projectQuestion, cppQuestion];
+  const misses = ['订单123什么时候发货？', projectQuestion, cppQuestion, '123', 'AI', 'ai'];
   for (const question of misses) {
     const result = await ask(question);
     assert.equal(prompts.length, 0, question);
@@ -298,12 +379,7 @@ test('Chinese Q&A and evaluations match complete identifiers and date questions 
   }
 
   const orderQuestion = '订单1234什么时候发货？';
-  const { setId } = await post('/api/v1/evaluations/sets/import', {
-    name: 'Identifiers', questions: [...misses, orderQuestion].map(question => ({ question }))
-  });
-  const { runId } = await post('/api/v1/evaluations/runs', { setId });
-  const detail = await app.inject({ method: 'GET', url: `/api/v1/evaluations/runs/${runId}`, headers });
-  const { results } = detail.json();
+  const results = await evaluate([...misses, orderQuestion]);
   assert.equal(prompts.length, 1);
   assert.ok(prompts[0].includes(orderQuestion));
   assert.equal(results.length, misses.length + 1);
@@ -313,18 +389,22 @@ test('Chinese Q&A and evaluations match complete identifiers and date questions 
     assert.deepEqual(result.citations.map((item: { itemId: string }) => item.itemId), result.retrievedItemIds);
   }
 
-  // The local hash also discards punctuation, so this near-duplicate can hit the first search.
+  // A full-text index can reduce both language names to the same lexeme.
   await add('C#', '请问C#怎么安装？');
-  const wrongLanguage = await ask(cppQuestion);
-  assert.equal(prompts.length, 1);
-  assert.deepEqual(wrongLanguage.message.citations, []);
+  for (const query of [cppQuestion, 'C++']) {
+    const wrongLanguage = await ask(query);
+    assert.equal(prompts.length, 1);
+    assert.deepEqual(wrongLanguage.message.citations, []);
+  }
 
   const project = await add('AI项目', '五月上线。');
   const cpp = await add('C++', '安装步骤。');
   const plan = await add('海棠计划', '海棠计划的上线日期是2027年1月15日。');
   for (const [question, id] of [
     [orderQuestion, order], [projectQuestion, project], [cppQuestion, cpp],
-    ['海棠计划哪天上线？', plan], ['海棠计划几号上线？', plan], ['海棠计划什么时候会上线？', plan]
+    ['1234', order], ['AI', project], ['C++', cpp],
+    ['海棠计划哪天上线？', plan], ['海棠计划几号上线？', plan], ['海棠计划什么时候会上线？', plan],
+    ['海棠计划会在什么时候上线？', plan], ['海棠计划会在哪天上线？', plan]
   ]) {
     const before = prompts.length;
     const result = await ask(question);

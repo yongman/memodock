@@ -119,10 +119,28 @@ export async function requireItem(ownerId: string, itemId: string, expectedType?
 
 export type SearchInput = z.infer<typeof listQuerySchema>;
 
-export async function findItems(ownerId: string, input: SearchInput, requiredTerms: string[] = []) {
+// The two topic prompts in AiPage ask for either kind of evidence. Limit this
+// expansion to the complete prompts so a custom question keeps its qualifiers.
+function starterTopicPattern(query: string) {
+  switch (query) {
+    case '我最近记录了哪些关键决策或待办？':
+    case 'What decisions or tasks have I recorded recently?':
+      return String.raw`决策|决定|待办|行动项|下一步[：:]|\[ \]|\m(decisions?|tasks?|todos?|action items?)\M`;
+    case '帮我总结关于架构或技术选型的笔记':
+    case 'Summarize my notes on architecture and technology choices.':
+      return String.raw`架构|技术选型|技术栈|\m(architecture|tech stack|technology choices?)\M`;
+  }
+}
+
+// Q&A passes its required terms even when there are no identifiers to check.
+// Library searches omit this argument and can include vector-only matches.
+export async function findItems(ownerId: string, input: SearchInput, requiredTerms?: string[]) {
   const params: unknown[] = [ownerId];
   const conditions = ['i.owner_id = $1'];
   const query = normalizeSearchText(input.q ?? '');
+  const evidence = requiredTerms !== undefined;
+  const topic = evidence && starterTopicPattern(query);
+  if (evidence && !query && !requiredTerms.length) return [];
 
   if (input.view === 'archived') conditions.push(`i.status = 'archived'`);
   else if (input.view === 'favorites') conditions.push(`i.is_favorite = true AND i.status <> 'archived'`);
@@ -154,7 +172,10 @@ export async function findItems(ownerId: string, input: SearchInput, requiredTer
     conditions.push(`i.created_at < ($${params.length}::date + interval '1 day')`);
   }
 
-  if (requiredTerms.length) {
+  if (topic) {
+    params.push(topic);
+    conditions.push(`(i.title || ' ' || i.body) ~* $${params.length}`);
+  } else if (requiredTerms?.length) {
     const text = `lower(i.title || ' ' || i.body)`;
     const identifiers = requiredTerms.filter(term => evidenceIdentifier.test(term));
     for (const term of requiredTerms) {
@@ -172,24 +193,36 @@ export async function findItems(ownerId: string, input: SearchInput, requiredTer
   }
 
   let score = '0::float8';
-  if (query) {
+  if (query && !topic) {
     params.push(query);
     const queryIndex = params.length;
     params.push(vectorLiteral(query));
     const vectorIndex = params.length;
+    // Questions are literal text. Reserve search operators and wildcard
+    // syntax for the library search UI.
+    const textQuery = evidence
+      ? `plainto_tsquery('simple', $${queryIndex})`
+      : `websearch_to_tsquery('simple', $${queryIndex})`;
+    const literalIndex = evidence ? params.push(query.replace(/[\\%_]/g, '\\$&')) : queryIndex;
+    const pattern = `'%' || $${literalIndex} || '%'`;
+    // A local hash can rank matches, but collisions alone must never authorize
+    // sending a note to the model. English stemming also removes question words.
+    const additionalMatch = evidence
+      ? `to_tsvector('english', i.title || ' ' || i.body) @@ plainto_tsquery('english', $${queryIndex})`
+      : `(i.embedding IS NOT NULL AND (i.embedding <=> $${vectorIndex}::vector) < 0.85)`;
     conditions.push(`(
       to_tsvector('simple', coalesce(i.title, '') || ' ' || coalesce(i.body, ''))
-        @@ websearch_to_tsquery('simple', $${queryIndex})
-      OR i.title ILIKE '%' || $${queryIndex} || '%'
-      OR i.body ILIKE '%' || $${queryIndex} || '%'
-      OR EXISTS (SELECT 1 FROM highlights hq WHERE hq.item_id = i.id AND hq.quote ILIKE '%' || $${queryIndex} || '%')
-      OR EXISTS (SELECT 1 FROM attachments aq WHERE aq.item_id = i.id AND aq.extracted_text ILIKE '%' || $${queryIndex} || '%')
-      OR (i.embedding IS NOT NULL AND (i.embedding <=> $${vectorIndex}::vector) < 0.85)
+        @@ ${textQuery}
+      OR i.title ILIKE ${pattern}
+      OR i.body ILIKE ${pattern}
+      OR EXISTS (SELECT 1 FROM highlights hq WHERE hq.item_id = i.id AND hq.quote ILIKE ${pattern})
+      OR EXISTS (SELECT 1 FROM attachments aq WHERE aq.item_id = i.id AND aq.extracted_text ILIKE ${pattern})
+      OR ${additionalMatch}
     )`);
     score = `(
       ts_rank_cd(
         to_tsvector('simple', coalesce(i.title, '') || ' ' || coalesce(i.body, '')),
-        websearch_to_tsquery('simple', $${queryIndex})
+        ${textQuery}
       ) * 0.65
       + CASE WHEN i.embedding IS NULL THEN 0 ELSE (1 - (i.embedding <=> $${vectorIndex}::vector)) * 0.35 END
     )`;
