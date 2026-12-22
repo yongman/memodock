@@ -3530,6 +3530,69 @@ label.icon-tool-btn:focus-within {
   gap: 14px;
 }
 
+.mcp-settings {
+  grid-template-columns: minmax(0, 1fr);
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--ink-soft);
+  overflow-wrap: anywhere;
+}
+
+.mcp-settings p {
+  margin: 6px 0 0;
+}
+
+.mcp-settings ol {
+  padding-left: 20px;
+  margin: 0;
+}
+
+.mcp-settings li {
+  margin-top: 16px;
+  padding-left: 4px;
+}
+
+.mcp-settings li::marker,
+.mcp-settings a {
+  color: var(--accent-ink);
+  font-weight: 620;
+}
+
+.mcp-settings .primary-button,
+.mcp-settings details {
+  margin-top: 10px;
+}
+
+.mcp-settings summary {
+  cursor: pointer;
+  color: var(--ink);
+  font-weight: 560;
+}
+
+.mcp-snippet {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-soft);
+}
+
+.mcp-snippet code {
+  flex: 1 1 360px;
+  font: 12.5px/1.6 var(--font-mono);
+  color: var(--ink);
+  white-space: pre-wrap;
+}
+
+.mcp-snippet button {
+  margin-left: auto;
+  color: var(--accent-ink);
+}
+
 .theme-selector {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -3918,6 +3981,15 @@ label.icon-tool-btn:focus-within {
   }
   .content {
     padding: 20px 14px 36px;
+  }
+  .mcp-settings .surface-card {
+    padding: 16px;
+  }
+  .mcp-settings li .mcp-snippet {
+    margin-left: -24px;
+  }
+  .mcp-snippet button {
+    min-height: 34px;
   }
   .page-heading {
     flex-direction: row;

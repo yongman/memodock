@@ -6,14 +6,61 @@ import { chromium } from 'playwright-core';
 
 const baseURL = process.env.SMOKE_BASE_URL ?? 'http://localhost:3000';
 
-async function editExpandedNote(page, csrfToken) {
+async function checkSettingsEntry(page, tab) {
+  // Check inside the browser so a failure never logs a credential or form value.
+  const routeOnly = await page.evaluate(expectedTab => {
+    const state = history.state;
+    return state?.view === 'settings' && state.tab === expectedTab && Object.keys(state).length === 2;
+  }, tab);
+  assert.ok(routeOnly, `Expected only the settings route and ${tab} tab in history`);
+  assert.equal(new URL(page.url()).hash, tab === 'mcp' ? '#settings/mcp' : '');
+}
+
+async function checkSettingsHistory(page) {
+  const privacy = page.getByLabel('新捕获内容默认分类');
+  const guide = page.getByRole('tabpanel', { name: 'MCP' });
+  const tokenName = page.getByLabel('Token 名称');
+  async function checkPrivacyDraft() {
+    await page.getByRole('tab', { name: '隐私处理范围', selected: true }).waitFor();
+    assert.equal(await privacy.inputValue(), 'local_only');
+    await checkSettingsEntry(page, 'privacy');
+  }
+
+  await page.getByRole('button', { name: 'Agent 记忆', exact: true }).click();
+  await page.getByText('还没有记忆', { exact: true }).waitFor();
+  await Promise.all([
+    page.waitForResponse('**/settings/privacy'),
+    page.getByRole('button', { name: '设置', exact: true }).click()
+  ]);
+  await page.getByRole('tab', { name: '隐私处理范围' }).click();
+  await privacy.selectOption('local_only');
+  await page.getByRole('tab', { name: 'MCP' }).click();
+  await guide.waitFor();
+  await page.goBack();
+  await checkPrivacyDraft();
+
+  await page.goForward();
+  await guide.getByRole('button', { name: '前往开放 API Token' }).click();
+  assert.equal(await page.getByLabel('Token 用途').inputValue(), 'mcp');
+  await tokenName.fill('Test agent');
+  await page.goBack();
+  await guide.waitFor();
+  await page.goBack();
+  await checkPrivacyDraft();
+  await page.goForward();
+  await guide.waitFor();
+  await page.goForward();
+  assert.equal(await tokenName.inputValue(), 'Test agent');
+  await checkSettingsEntry(page, 'tokens');
+}
+
+async function editExpandedNote(page, csrfToken, token) {
   const created = await page.request.post('/api/v1/items', {
     headers: { 'x-csrf-token': csrfToken }, data: { title: 'Short note', body: 'Short' }
   });
   assert.equal(created.status(), 201);
   const { item: { id } } = await created.json();
   const body = '中文笔记内容。'.repeat(50_000);
-  const token = await page.locator('.copy-token-box code').innerText();
   const client = new Client({ name: 'editor-smoke', version: '1.0' });
   try {
     await client.connect(new StreamableHTTPClientTransport(new URL('/api/v1/mcp', baseURL), {
@@ -71,12 +118,25 @@ try {
   try {
     await page.goto('/', { waitUntil: 'domcontentloaded' });
     await click('设置');
-    await page.getByRole('tab', { name: '开放 API Token' }).click();
-    await page.getByLabel('Token 用途').selectOption('mcp');
-    await page.getByLabel('Token 名称').fill('Test agent');
+    await page.getByRole('tab', { name: 'MCP' }).click();
+    assert.equal(new URL(page.url()).hash, '#settings/mcp');
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    const guide = page.getByRole('tabpanel', { name: 'MCP' });
+    const endpoint = new URL('/api/v1/mcp', baseURL).href;
+    await guide.getByText(endpoint, { exact: true }).waitFor();
+    const command = await guide.getByText(/codex mcp add/).textContent();
+    assert.ok(command.includes(`--url '${endpoint}' --bearer-token-env-var MEMODOCK_MCP_TOKEN`));
+    await checkSettingsHistory(page);
     await click('创建 Token');
     await visible('Test agent');
-    await editExpandedNote(page, csrfToken);
+    const token = await page.locator('.copy-token-box code').innerText();
+    await page.getByRole('tab', { name: 'MCP' }).click();
+    assert.ok(!(await guide.innerText()).includes(token));
+    await checkSettingsEntry(page, 'mcp');
+    await page.goBack();
+    await page.getByRole('tab', { name: '开放 API Token', selected: true }).waitFor();
+    await checkSettingsEntry(page, 'tokens');
+    await editExpandedNote(page, csrfToken, token);
     await click('设置');
     await page.getByRole('tab', { name: '开放 API Token' }).click();
     await click('撤销');
@@ -120,7 +180,7 @@ try {
     });
     assert.equal(cleanup.status(), 204);
   }
-  console.log('PASS: MCP token management, editing an expanded note, desktop and mobile agent memory management');
+  console.log('PASS: MCP settings history and drafts, token management, editing an expanded note, desktop and mobile agent memory management');
 } finally {
   await browser.close();
 }

@@ -3,24 +3,28 @@ import { LanguageSelect } from '../components/LanguageSelect.js';
 import { FormEvent, useEffect, useState } from 'react';
 import { apiBase, request } from '../api.js';
 import { Icon } from '../components/Icons.js';
+import { McpSettings } from './McpSettings.js';
 import type { PrivacyPolicy, ProviderSetting, ThemeMode, User } from '../types.js';
 
-type SettingsTab = 'ai' | 'privacy' | 'tokens' | 'data' | 'account';
+export type SettingsTab = 'ai' | 'privacy' | 'mcp' | 'tokens' | 'data' | 'account';
 
 export function SettingsPage({
   user,
+  tab,
+  onSelectTab,
   theme,
   onThemeChange,
   onStatus,
   onDeleted
 }: {
   user: User;
+  tab: SettingsTab;
+  onSelectTab: (tab: SettingsTab) => void;
   theme: ThemeMode;
   onThemeChange: (mode: ThemeMode) => void;
   onStatus: (message: string) => void;
   onDeleted: () => void;
 }) {
-  const [tab, setTab] = useState<SettingsTab>('ai');
   const [providers, setProviders] = useState<ProviderSetting[]>([]);
   const [serverDefault, setServerDefault] = useState<Pick<ProviderSetting, 'provider' | 'baseUrl' | 'model'> | null>(null);
   const [providerReady, setProviderReady] = useState(false);
@@ -171,6 +175,7 @@ export function SettingsPage({
   const tabs: Array<[SettingsTab, string]> = [
     ['ai', t('Appearance & AI')],
     ['privacy', t('Privacy settings')],
+    ['mcp', 'MCP'],
     ['tokens', t('API tokens')],
     ['data', t('Import & export')],
     ['account', t('Account security')]
@@ -203,7 +208,7 @@ export function SettingsPage({
             role="tab"
             aria-selected={tab === key}
             className={tab === key ? 'filter-pill active' : 'filter-pill'}
-            onClick={() => setTab(key)}
+            onClick={() => onSelectTab(key)}
           >
             {label}
           </button>
@@ -305,7 +310,7 @@ export function SettingsPage({
                   {privacyBlocksChat && (
                     <p className="muted small-copy">
                       {t('To use this model, allow cloud processing and turn off local-first processing in Privacy settings.')}
-                      {' '}<button type="button" className="secondary-button btn-sm" onClick={() => setTab('privacy')}>{t('Privacy settings')}</button>
+                      {' '}<button type="button" className="secondary-button btn-sm" onClick={() => onSelectTab('privacy')}>{t('Privacy settings')}</button>
                     </p>
                   )}
                 </>
@@ -380,6 +385,19 @@ export function SettingsPage({
             </div>
           </form>
         </section>
+      )}
+
+      {tab === 'mcp' && (
+        <McpSettings
+          onStatus={onStatus}
+          onOpenTokens={() => {
+            onStatus('');
+            setTokenType('mcp');
+            setNewToken('');
+            onSelectTab('tokens');
+            window.scrollTo(0, 0);
+          }}
+        />
       )}
 
       {tab === 'tokens' && (
