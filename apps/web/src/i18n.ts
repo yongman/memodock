@@ -115,7 +115,19 @@ export class RequestError extends Error {
   }
 }
 
-export function requestError(status: number, code?: string): RequestError {
+const providerUrlErrors: Record<string, Message> = {
+  https_required: 'This provider requires HTTPS for this address.',
+  lan_endpoint: 'This LAN address is not allowed. Ask the administrator to add its IP and port to OPENAI_COMPATIBLE_LAN_ENDPOINTS.',
+  ollama_host: 'Ask the administrator to add this host to OLLAMA_ALLOWED_HOSTS.',
+  private_address: 'This private address is blocked. For a compatible LAN service, use an approved private IPv4 address and port.',
+  dns_failed: 'The server could not resolve the provider hostname.',
+  invalid_url: 'Enter an HTTP or HTTPS base URL without credentials, query or fragment.'
+};
+
+export function requestError(status: number, code?: string, reason?: string): RequestError {
+  if (code === 'unsafe_provider_url' && reason && Object.hasOwn(providerUrlErrors, reason)) {
+    return new RequestError(providerUrlErrors[reason]);
+  }
   if (code && Object.hasOwn(errors, code)) return new RequestError(errors[code]);
   switch (status) {
     case 0: return new RequestError('Cannot reach the server. Check your connection.');

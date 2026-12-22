@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import test from 'node:test';
 import { Agent } from 'undici';
 import type { ProviderConfig } from '../src/providers.js';
@@ -24,7 +26,7 @@ test('provider requests use the configured deadline and a fresh signal per call'
   const ollama = createProvider(setting);
   assert.equal(await ollama.chat([], 'chat'), 'answer');
   assert.deepEqual((await ollama.embed('text', 'embed', '1')).vector, [1]);
-  const anthropic = createProvider({ ...setting, provider: 'anthropic', baseUrl: 'https://1.1.1.1' });
+  const anthropic = createProvider({ ...setting, provider: 'anthropic', baseUrl: 'https://1.1.1.1/v1/' });
   assert.equal(await anthropic.chat([], 'chat'), 'answer');
 
   assert.deepEqual(requests.mock.calls.map(call => call.arguments[0]), [
@@ -36,6 +38,37 @@ test('provider requests use the configured deadline and a fresh signal per call'
   for (const [index, call] of requests.mock.calls.entries()) {
     const options = call.arguments[1];
     assert.ok(options && 'dispatcher' in options && options.dispatcher instanceof Agent);
+    assert.equal(options.redirect, 'error');
     assert.equal(options.signal, timeout.mock.calls[index].result);
   }
+});
+
+test('the provider transport never follows redirects with a prompt or key', async t => {
+  const { createProvider } = await import('../src/providers.js');
+  const { config } = await import('../src/config.js');
+  const previous = config.OLLAMA_ALLOWED_HOSTS;
+  config.OLLAMA_ALLOWED_HOSTS = '127.0.0.1';
+  const paths: string[] = [];
+  const server = createServer((request, response) => {
+    paths.push(request.url ?? '');
+    if (request.url === '/v1/chat/completions') {
+      response.writeHead(307, { location: '/redirected' });
+    }
+    response.end('{}');
+  });
+  t.after(() => {
+    config.OLLAMA_ALLOWED_HOSTS = previous;
+    server.close();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const provider = createProvider({
+    provider: 'ollama', baseUrl: `http://127.0.0.1:${address.port}/v1`, apiKey: 'test-key',
+    chatModel: 'chat', embeddingModel: 'embed', embeddingVersion: '1', embeddingDimensions: 1,
+    rerankerModel: null, ocrModel: null, transcribeModel: null
+  });
+  await assert.rejects(provider.chat([{ role: 'user', content: 'test' }], 'chat'), TypeError);
+  assert.deepEqual(paths, ['/v1/chat/completions']);
 });

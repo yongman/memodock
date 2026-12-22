@@ -22,6 +22,8 @@ export function SettingsPage({
 }) {
   const [tab, setTab] = useState<SettingsTab>('ai');
   const [providers, setProviders] = useState<ProviderSetting[]>([]);
+  const [serverDefault, setServerDefault] = useState<Pick<ProviderSetting, 'provider' | 'baseUrl' | 'model'> | null>(null);
+  const [providerReady, setProviderReady] = useState(false);
   const [provider, setProvider] = useState('none');
   const [baseUrl, setBaseUrl] = useState('');
   const [model, setModel] = useState('');
@@ -37,46 +39,55 @@ export function SettingsPage({
   const [tokenType, setTokenType] = useState('api');
   const [newToken, setNewToken] = useState('');
   const [importFile, setImportFile] = useState<File | null>(null);
+  const savedProvider = providers.find(entry => entry.provider === provider);
+  const keepKey = savedProvider?.hasApiKey && (savedProvider.baseUrl ?? '') === baseUrl.trim();
+
+  function selectProvider(name: string, setting?: Pick<ProviderSetting, 'baseUrl' | 'model'> | null) {
+    setProvider(name);
+    setBaseUrl(setting?.baseUrl ?? '');
+    setModel(setting?.model ?? '');
+    setApiKey('');
+  }
 
   useEffect(() => {
-    Promise.all([
-      request('/api/v1/settings/privacy'),
-      request('/api/v1/settings/api-tokens'),
-      request('/api/v1/settings/providers').catch(() => ({ providers: [] }))
-    ])
-      .then(([privacyData, tokenData, providerData]) => {
-        if (privacyData?.policy) setPolicy(privacyData.policy);
-        setApiTokens(tokenData?.apiTokens ?? []);
-        const list: ProviderSetting[] = providerData?.providers ?? [];
+    const loadFailed = (error: unknown) => onStatus(error instanceof Error ? error.message : t('Could not load settings'));
+    request('/api/v1/settings/privacy').then(data => setPolicy(data.policy)).catch(loadFailed);
+    request('/api/v1/settings/api-tokens').then(data => setApiTokens(data.apiTokens ?? [])).catch(loadFailed);
+    request('/api/v1/settings/providers')
+      .then(providerData => {
+        const list: ProviderSetting[] = providerData.providers ?? [];
         setProviders(list);
-        const activeProvider = list.find((p) => p.isDefault) ?? list[0];
-        if (activeProvider) {
-          setProvider(activeProvider.provider);
-          setBaseUrl(activeProvider.baseUrl ?? '');
-          setModel(activeProvider.model ?? '');
-        }
+        setServerDefault(providerData.serverDefault ?? null);
+        const activeProvider = list.find((p) => p.isDefault) ?? list[0] ?? providerData.serverDefault;
+        if (activeProvider) selectProvider(activeProvider.provider, activeProvider);
+        setProviderReady(true);
       })
-      .catch((error) => onStatus(error instanceof Error ? error.message : t('Could not load settings')));
+      .catch(loadFailed);
   }, []);
 
   const saveProvider = async (event: FormEvent) => {
     event.preventDefault();
+    if (!providerReady) return;
+    setProviderReady(false);
     try {
-      await request(`/api/v1/settings/providers/${provider}`, {
+      const saved = await request(`/api/v1/settings/providers/${provider}`, {
         method: 'PUT',
         body: JSON.stringify({
-          baseUrl: baseUrl || undefined,
+          baseUrl: baseUrl.trim() || undefined,
           model: model || undefined,
           apiKey: apiKey || undefined,
           isDefault: true
         })
       });
       setApiKey('');
-      const refreshed = await request('/api/v1/settings/providers').catch(() => ({ providers }));
-      setProviders(refreshed.providers ?? []);
+      setServerDefault(null);
+      setProviders([saved.provider, ...providers.filter(entry => entry.provider !== provider)
+        .map(entry => ({ ...entry, isDefault: false }))]);
       onStatus(t('Model settings saved. Keys are encrypted on the server.'));
     } catch (error) {
       onStatus(error instanceof Error ? error.message : t('Save failed'));
+    } finally {
+      setProviderReady(true);
     }
   };
 
@@ -211,6 +222,11 @@ export function SettingsPage({
             <p className="muted small-copy">
               {t('Your API key is stored on the server using AES-256-GCM encryption and is never sent back to the browser. Local evidence mode works without an external key.')}
             </p>
+            {serverDefault && (
+              <p className="muted small-copy">
+                {t('Using server defaults. Saving creates personal settings with a separate API key.')}
+              </p>
+            )}
             {providers.length > 0 && (
               <div className="configured-providers">
                 {providers.map((entry) => (
@@ -223,7 +239,10 @@ export function SettingsPage({
             <form onSubmit={saveProvider}>
               <label>
                 {t('Provider')}
-                <select value={provider} onChange={(event) => setProvider(event.target.value)}>
+                <select disabled={!providerReady} value={provider} onChange={(event) => {
+                  const name = event.target.value;
+                  selectProvider(name, [...providers, serverDefault].find(entry => entry?.provider === name));
+                }}>
                   <option value="none">{t('No AI / local evidence')}</option>
                   <option value="openai-compatible">{t('OpenAI-compatible')}</option>
                   <option value="anthropic">Anthropic</option>
@@ -243,12 +262,15 @@ export function SettingsPage({
                   </label>
                   <label>
                     {t('API Key')}
-                    <input value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder={t('Leave blank to keep the existing key')} type="password" />
+                    <input value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder={keepKey ? t('Leave blank to keep the existing key') : ''} type="password" />
                   </label>
+                  {savedProvider?.hasApiKey && !keepKey && (
+                    <p className="muted small-copy">{t('Changing the URL clears the saved key. Enter a key for the new address if needed.')}</p>
+                  )}
                 </>
               )}
               <div className="row-actions">
-                <button className="primary-button" type="submit">{t('Save provider settings')}</button>
+                <button className="primary-button" disabled={!providerReady} type="submit">{t('Save provider settings')}</button>
               </div>
             </form>
           </section>

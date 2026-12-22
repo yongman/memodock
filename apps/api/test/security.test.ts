@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
+import { promises as dns } from 'node:dns';
 import test from 'node:test';
+import { config } from '../src/config.js';
 import {
+  assertProviderUrlSafe,
   csrfTokensMatch,
   decryptProviderKey,
   encryptProviderKey,
   isActiveContentType,
+  lookupPublicProvider,
   parseProviderUrl,
   safeAttachmentContentType,
   safeAttachmentFilename
@@ -25,15 +29,60 @@ test('provider URL validation blocks loopback, private and internal service targ
   assert.equal(parseProviderUrl('https://api.openai.com', 'openai-compatible').hostname, 'api.openai.com');
 });
 
-test('Ollama private hosts require an explicit allowlist', () => {
+test('Ollama and compatible LAN approvals are independent', (t) => {
+  const original = { ...config };
+  t.after(() => { Object.assign(config, original); });
+  config.OLLAMA_ALLOWED_HOSTS = '';
+  config.OPENAI_COMPATIBLE_LAN_ENDPOINTS = '192.168.1.20:11434';
   assert.throws(
     () => parseProviderUrl('http://192.168.1.20:11434', 'ollama'),
     { code: 'unsafe_provider_url' }
   );
-  const allowed = parseProviderUrl('http://192.168.1.20:11434', 'ollama', {
-    allowedPrivateHosts: ['192.168.1.20']
-  });
+  config.OLLAMA_ALLOWED_HOSTS = '192.168.1.20';
+  config.OPENAI_COMPATIBLE_LAN_ENDPOINTS = '';
+  const allowed = parseProviderUrl('http://192.168.1.20:11434', 'ollama');
   assert.equal(allowed.isAllowedPrivateHost, true);
+  assert.throws(() => parseProviderUrl('http://192.168.1.20:11434', 'custom'), { details: { reason: 'lan_endpoint' } });
+});
+
+test('compatible exceptions require an exact RFC 1918 address and effective port', t => {
+  const original = config.OPENAI_COMPATIBLE_LAN_ENDPOINTS;
+  t.after(() => { config.OPENAI_COMPATIBLE_LAN_ENDPOINTS = original; });
+  config.OPENAI_COMPATIBLE_LAN_ENDPOINTS = [
+    '192.168.31.2:11434', ' 10.1.2.3:80 ', '172.31.0.4:443', '127.0.0.1:80',
+    '169.254.169.254:80', '1.1.1.1:80', 'model.local:80', '*'
+  ].join(',');
+  for (const provider of ['custom', 'openai-compatible'] as const) {
+    for (const value of ['http://192.168.31.2:11434', 'https://192.168.31.2:11434/v1', 'http://10.1.2.3', 'https://172.31.0.4']) {
+      assert.equal(parseProviderUrl(value, provider).isAllowedPrivateHost, true);
+    }
+    for (const value of [
+      'http://192.168.31.2:11435', 'https://192.168.31.3:11434', 'https://10.1.2.3',
+      'http://127.0.0.1', 'http://169.254.169.254', 'http://1.1.1.1', 'http://model.local',
+      'http://user:password@192.168.31.2:11434', 'http://192.168.31.2:11434/?token=secret',
+      'http://192.168.31.2:11434/#fragment', 'https://[::ffff:192.168.31.2]:11434'
+    ]) assert.throws(() => parseProviderUrl(value, provider), { code: 'unsafe_provider_url' }, value);
+    assert.equal(parseProviderUrl('https://1.1.1.1', provider).isAllowedPrivateHost, false);
+  }
+  for (const provider of ['anthropic', 'none'] as const) {
+    assert.throws(() => parseProviderUrl('http://192.168.31.2:11434', provider), { code: 'unsafe_provider_url' });
+    assert.throws(() => parseProviderUrl('https://192.168.31.2:11434', provider), { code: 'unsafe_provider_url' });
+  }
+});
+
+test('external DNS must stay public at validation and connection time', async t => {
+  const answers = [{ address: '1.1.1.1', family: 4 }];
+  t.mock.method(dns, 'lookup', async () => answers);
+  const url = 'https://provider.example.org';
+  await assertProviderUrlSafe(url, 'custom');
+  answers.push({ address: '::ffff:192.168.31.2', family: 6 });
+  await assert.rejects(assertProviderUrlSafe(url, 'custom'), { code: 'unsafe_provider_url' });
+  await assert.rejects(new Promise((resolve, reject) => {
+    lookupPublicProvider('provider.example.org', { all: true }, (error, result) => {
+      if (error) reject(error);
+      else resolve(result);
+    });
+  }), { code: 'unsafe_provider_url' });
 });
 
 test('provider API keys are encrypted with authenticated encryption and round-trip only with the key', () => {

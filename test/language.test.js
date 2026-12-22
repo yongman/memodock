@@ -38,6 +38,8 @@ test('language updates are local, preserve literal user text and tolerate unavai
   assert.equal(t('Open {title}', { title: 'Inbox $& {title}' }), '打开Inbox $& {title}');
   assert.equal(t('A missing translation'), 'A missing translation');
   assert.equal(requestError(401, 'invalid_credentials').message, '邮箱或密码错误。');
+  assert.match(requestError(400, 'unsafe_provider_url', 'lan_endpoint').message, /尚未允许.*OPENAI_COMPATIBLE_LAN_ENDPOINTS/);
+  assert.match(requestError(400, 'unsafe_provider_url', 'https_required').message, /需要使用 HTTPS/);
   assert.equal(itemCount(1234), '1,234 条内容');
   localStorage.setItem = () => { throw new Error('blocked'); };
   setLocale('en');
@@ -46,6 +48,8 @@ test('language updates are local, preserve literal user text and tolerate unavai
   assert.equal(matchCount(1), '1 match');
   assert.equal(matchCount(0), '0 matches');
   assert.equal(requestError(502, 'unknown').message, 'Server error. Try again later.');
+  assert.match(requestError(400, 'unsafe_provider_url', 'ollama_host').message, /OLLAMA_ALLOWED_HOSTS/);
+  assert.match(requestError(400, 'unsafe_provider_url', 'https_required').message, /requires HTTPS/);
 });
 
 for (const directory of ['public', 'apps/web/public']) {

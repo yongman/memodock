@@ -1,14 +1,10 @@
 import { promises as dns } from 'node:dns';
 import { createCipheriv, createDecipheriv, createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { isIP } from 'node:net';
+import { isIP, type LookupFunction } from 'node:net';
 import { config } from './config.js';
 import { AppError } from './errors.js';
 
-export type ProviderName = 'openai-compatible' | 'anthropic' | 'ollama' | 'none';
-
-type ProviderUrlOptions = {
-  allowedPrivateHosts?: string[];
-};
+export type ProviderName = 'openai-compatible' | 'custom' | 'anthropic' | 'ollama' | 'none';
 
 const ACTIVE_CONTENT_TYPES = new Set([
   'application/xhtml+xml',
@@ -57,6 +53,10 @@ function ipv6Bytes(value: string) {
   return [...leftWords, ...Array.from({ length: missing }, () => 0), ...rightWords];
 }
 
+function isLanIPv4(first: number, second: number) {
+  return first === 10 || first === 172 && second >= 16 && second <= 31 || first === 192 && second === 168;
+}
+
 function isPrivateIp(value: string): boolean {
   const version = isIP(value);
   if (version === 4) {
@@ -64,14 +64,12 @@ function isPrivateIp(value: string): boolean {
     if (!bytes) return true;
     const [first, second, third] = bytes;
     return first === 0
-      || first === 10
+      || isLanIPv4(first, second)
       || first === 100 && second >= 64 && second <= 127
       || first === 127
       || first === 169 && second === 254
-      || first === 172 && second >= 16 && second <= 31
       || first === 192 && second === 0 && third === 0
       || first === 192 && second === 0 && third === 2
-      || first === 192 && second === 168
       || first === 198 && second === 18
       || first === 198 && second === 19
       || first === 198 && second === 51 && third === 100
@@ -96,15 +94,11 @@ function isPrivateIp(value: string): boolean {
     || words[0] === 0x2001 && words[1] === 0xdb8;
 }
 
-function normalizedAllowedHosts(hosts: string[]) {
-  return new Set(hosts.map((host) => host.trim().toLowerCase().replace(/\.$/, '')).filter(Boolean));
+function unsafeProviderUrl(message: string, reason = 'invalid_url'): never {
+  throw new AppError('unsafe_provider_url', message, 400, { reason });
 }
 
-function unsafeProviderUrl(message: string): never {
-  throw new AppError('unsafe_provider_url', message, 400);
-}
-
-export function parseProviderUrl(value: string, provider: ProviderName, options: ProviderUrlOptions = {}) {
+export function parseProviderUrl(value: string, provider: ProviderName) {
   let parsed: URL;
   try {
     parsed = new URL(value);
@@ -112,12 +106,34 @@ export function parseProviderUrl(value: string, provider: ProviderName, options:
     unsafeProviderUrl('Provider URL must be a valid URL');
   }
 
-  if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) {
-    unsafeProviderUrl('Provider URL must use HTTP(S) without embedded credentials');
+  if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password
+      || parsed.href.includes('?') || parsed.href.includes('#') || parsed.port === '0') {
+    unsafeProviderUrl('Use an HTTP(S) base URL without credentials, query or fragment');
   }
   const hostname = parsed.hostname.toLowerCase().replace(/\.$/, '');
-  const allowedPrivateHosts = normalizedAllowedHosts(options.allowedPrivateHosts ?? []);
-  const isAllowedPrivateHost = allowedPrivateHosts.has(hostname);
+  if (!hostname) unsafeProviderUrl('Provider hostname is required');
+  const http = parsed.protocol === 'http:';
+  if (provider === 'none') unsafeProviderUrl('The no-AI provider cannot have a network URL');
+  if (provider === 'ollama') {
+    const allowed = config.OLLAMA_ALLOWED_HOSTS.split(',')
+      .some(host => host.trim().toLowerCase().replace(/\.$/, '') === hostname);
+    if (allowed) return { url: parsed, hostname, isAllowedPrivateHost: true };
+    if (http) unsafeProviderUrl('HTTP Ollama URLs require an OLLAMA_ALLOWED_HOSTS entry', 'ollama_host');
+  }
+  // Only literal RFC 1918 addresses qualify. DNS names and other reserved ranges
+  // cannot acquire a plaintext exception through the compatible-provider list.
+  if ((provider === 'openai-compatible' || provider === 'custom') && isIP(hostname) === 4) {
+    const [first, second] = hostname.split('.').map(Number);
+    if (isLanIPv4(first, second)) {
+      const endpoint = `${hostname}:${parsed.port || (http ? '80' : '443')}`;
+      if (!config.OPENAI_COMPATIBLE_LAN_ENDPOINTS.split(',').some(entry => entry.trim() === endpoint)) {
+        unsafeProviderUrl('LAN address and port require an OPENAI_COMPATIBLE_LAN_ENDPOINTS entry', 'lan_endpoint');
+      }
+      return { url: parsed, hostname, isAllowedPrivateHost: true };
+    }
+  }
+  if (http) unsafeProviderUrl('External provider URLs must use HTTPS', 'https_required');
+
   const hostnameLooksInternal = LOCAL_HOSTNAMES.has(hostname)
     || hostname.endsWith('.localhost')
     || hostname.endsWith('.local')
@@ -125,38 +141,39 @@ export function parseProviderUrl(value: string, provider: ProviderName, options:
     || !hostname.includes('.');
   const literalPrivate = isIP(hostname) > 0 && isPrivateIp(hostname);
 
-  if (provider === 'none') unsafeProviderUrl('The no-AI provider cannot have a network URL');
-  if (provider !== 'ollama' && parsed.protocol !== 'https:') {
-    unsafeProviderUrl('External provider URLs must use HTTPS');
-  }
-  if (provider === 'ollama' && parsed.protocol === 'http:' && !isAllowedPrivateHost) {
-    unsafeProviderUrl('HTTP Ollama URLs require an explicit OLLAMA_ALLOWED_HOSTS entry');
-  }
-  if ((hostnameLooksInternal || literalPrivate) && !isAllowedPrivateHost) {
-    unsafeProviderUrl('Provider URL resolves to a local or private network address');
+  if (hostnameLooksInternal || literalPrivate) {
+    unsafeProviderUrl('Provider URL targets a local or private network address',
+      provider === 'ollama' ? 'ollama_host' : 'private_address');
   }
 
-  return { url: parsed, hostname, isAllowedPrivateHost };
+  return { url: parsed, hostname, isAllowedPrivateHost: false };
 }
 
-export async function assertProviderUrlSafe(value: string, provider: ProviderName, options: ProviderUrlOptions = {}) {
-  const parsed = parseProviderUrl(value, provider, options);
-  if (parsed.isAllowedPrivateHost) return parsed;
-  if (isIP(parsed.hostname) > 0) return parsed;
-  let addresses: Array<{ address: string }>;
+async function publicAddresses(hostname: string) {
+  let addresses;
   try {
-    addresses = await dns.lookup(parsed.hostname, { all: true, verbatim: true });
+    addresses = await dns.lookup(hostname, { all: true, verbatim: true });
   } catch {
-    unsafeProviderUrl('Provider hostname could not be resolved');
+    unsafeProviderUrl('Provider hostname could not be resolved', 'dns_failed');
   }
   if (!addresses.length || addresses.some(({ address }) => isPrivateIp(address))) {
-    unsafeProviderUrl('Provider hostname resolves to a local or private network address');
+    unsafeProviderUrl('Provider hostname resolves to a local or private network address', 'private_address');
   }
-  return parsed;
+  return addresses;
 }
 
-export function allowedOllamaHosts() {
-  return config.OLLAMA_ALLOWED_HOSTS.split(',').map((host) => host.trim()).filter(Boolean);
+// Validate the actual connection lookup too, in case DNS changes after validation.
+export const lookupPublicProvider: LookupFunction = (hostname, options, callback) => {
+  publicAddresses(hostname).then(addresses => {
+    if (options.all) callback(null, addresses);
+    else callback(null, addresses[0].address, addresses[0].family);
+  }, error => callback(error, ''));
+};
+
+export async function assertProviderUrlSafe(value: string, provider: ProviderName) {
+  const parsed = parseProviderUrl(value, provider);
+  if (!parsed.isAllowedPrivateHost && !isIP(parsed.hostname)) await publicAddresses(parsed.hostname);
+  return parsed;
 }
 
 export function isActiveContentType(contentType: string, fileName = '') {
