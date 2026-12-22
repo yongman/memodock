@@ -1,6 +1,7 @@
 import type { PoolClient } from 'pg';
-import { getPrivacyPolicy, canSendToCloud, type PrivacyClass } from './privacy.js';
-import { createProvider, getProviderConfig, type ChatMessage } from './providers.js';
+import { AppError } from './errors.js';
+import { canSendToCloud, type PrivacyClass, type PrivacyPolicy } from './privacy.js';
+import { createProvider, getProviderSnapshot, requiresProviderKey, resolveProviderConfig, type ChatMessage, type ProviderConfig } from './providers.js';
 
 type Evidence = {
   id: string;
@@ -67,42 +68,65 @@ function openAiMessages(question: string, evidence: Evidence[]): ChatMessage[] {
   ];
 }
 
+function chatLocalReason(setting: ProviderConfig | null, policy: PrivacyPolicy) {
+  if (!setting) return 'invalid_key';
+  if (setting.provider === 'none') return 'not_configured';
+  if (!setting.chatModel?.trim()) return 'missing_model';
+  if (!setting.apiKey?.trim() && requiresProviderKey(setting.provider, setting.baseUrl)) return 'missing_key';
+  if (!policy.cloudAllowed) return 'cloud_disabled';
+  if (policy.localFirst) return 'local_first';
+  return null;
+}
+
+export async function getChatSettings(ownerId: string) {
+  const { provider, policy } = await getProviderSnapshot(ownerId);
+  const setting = await resolveProviderConfig(provider).catch(error => {
+    if (error instanceof AppError && ['provider_key_invalid', 'provider_encryption_unconfigured'].includes(error.code)) {
+      return null;
+    }
+    throw error;
+  });
+  return { setting, policy, localReason: chatLocalReason(setting, policy) };
+}
+
 export async function answerWithEvidence(ownerId: string, question: string, evidence: Evidence[], language: 'zh-CN' | 'en' = 'zh-CN') {
-  const [setting, policy] = await Promise.all([getProviderConfig(ownerId), getPrivacyPolicy(ownerId)]);
-  const cloudEvidence = evidence.filter((item) => canSendToCloud(policy, item.privacyClass));
-  const useCloud = setting.provider !== 'none'
-    && Boolean(setting.chatModel)
-    && cloudEvidence.length > 0;
-  const selectedEvidence = useCloud ? cloudEvidence : evidence;
+  const { setting, policy, localReason } = await getChatSettings(ownerId);
   const processing = {
-    channel: useCloud ? 'cloud' : 'local',
-    provider: useCloud ? setting.provider : 'local',
-    model: useCloud ? setting.chatModel : 'local-evidence-v1',
-    embeddingModel: setting.embeddingModel,
-    embeddingVersion: setting.embeddingVersion,
-    scope: useCloud ? 'policy-allowed-content' : 'all-matching-content',
-    excludedCount: evidence.length - selectedEvidence.length,
+    embeddingModel: setting?.embeddingModel,
+    embeddingVersion: setting?.embeddingVersion,
     cloudAllowed: policy.cloudAllowed,
     localFirst: policy.localFirst
   };
-  try {
-    const provider = createProvider(setting);
-    const answer = useCloud && setting.chatModel
-      ? await provider.chat(openAiMessages(question, selectedEvidence), setting.chatModel)
-      : null;
-    return {
-      answer: answer ?? localAnswer(question, selectedEvidence, language),
-      provider: answer ? setting.provider : 'local',
-      processing: { ...processing, channel: answer ? 'cloud' : 'local', provider: answer ? setting.provider : 'local' },
-      evidenceIds: selectedEvidence.map((item) => item.id)
-    };
-  } catch (error) {
+  function localResult(reason: string, provider = 'local') {
     return {
       answer: localAnswer(question, evidence, language),
-      provider: 'local-fallback',
-      processing: { ...processing, channel: 'local', provider: 'local-fallback' },
+      provider,
+      processing: {
+        ...processing, channel: 'local', provider, model: 'local-evidence-v1',
+        scope: 'all-matching-content', excludedCount: 0, localReason: reason
+      },
       evidenceIds: evidence.map((item) => item.id)
     };
+  }
+  if (localReason || !setting?.chatModel) return localResult(localReason ?? 'missing_model');
+  const allowed = evidence.filter(item => canSendToCloud(policy, item.privacyClass));
+  if (!allowed.length) return localResult(evidence.length ? 'private_evidence' : 'no_evidence');
+
+  try {
+    const answer = await createProvider(setting).chat(openAiMessages(question, allowed), setting.chatModel);
+    if (!answer) return localResult('empty_response', 'local-fallback');
+    return {
+      answer,
+      provider: setting.provider,
+      processing: {
+        ...processing, channel: 'cloud', provider: setting.provider, model: setting.chatModel,
+        scope: 'policy-allowed-content', excludedCount: evidence.length - allowed.length, localReason: null
+      },
+      evidenceIds: allowed.map(item => item.id)
+    };
+  } catch (error) {
+    const reason = error instanceof AppError && error.code === 'unsafe_provider_url' ? 'invalid_endpoint' : 'provider_error';
+    return localResult(reason, 'local-fallback');
   }
 }
 

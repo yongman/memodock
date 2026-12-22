@@ -55,7 +55,9 @@ The [setup script](scripts/init-env.mjs) creates a private `.env` from [.env.exa
 
 For OpenAI-compatible and custom providers, enter any HTTP or HTTPS base URL reachable by the API. No host or port approval is required. See the [LAN example](deploy/README.md#trusted-lan-model-services).
 
-Under **Settings**, select a provider in **Appearance & AI**. Your choice overrides the server default. In **Privacy settings**, local-first mode keeps Q&A, evaluations and vector indexing on your MemoDock server. With cloud processing enabled and local-first off, `standard_only` (the default) allows only standard items to reach the provider. `all` also allows sensitive items. Both scopes exclude `local_only` items from cloud processing. All items still sync to your server.
+Under **Settings → Appearance & AI**, select a provider and enter a model name. Your choice overrides the server default. If you have never saved a privacy policy, choose **Save and use model** to turn off local-first processing or **Save only** to keep it on. If you already saved a policy, enable cloud processing and turn off local-first processing under **Privacy settings** to use the provider. AI Q&A shows the configured model above the conversation and the actual model below each answer.
+
+Local-first mode keeps Q&A, evaluations and vector indexing on your MemoDock server. With cloud processing enabled and local-first off, `standard_only` (the default) allows only standard items to reach the provider. `all` also allows sensitive items. Both scopes exclude `local_only` items from cloud processing. All items still sync to your server.
 
 **For private evaluations, disable cloud processing and save the policy before starting a run.** Cloud Q&A and evaluations send the question itself along with eligible evidence. The item filter cannot redact private details you type into a question.
 
@@ -180,6 +182,8 @@ npm run build
 `npm test` skips database integration cases by default. To include them, export `DATABASE_URL` for a migrated test database and `PROVIDER_ENCRYPTION_KEY` from your test `.env`, then run `MEMODOCK_INTEGRATION_TESTS=1 npm test`. PWA and clipper tests check code and manifests. Device installation and Android system sharing require separate browser checks.
 
 To check both languages on desktop and mobile, run `CHROMIUM_PATH=/path/to/chromium node scripts/language-smoke.mjs` on a disposable instance. Set `SMOKE_BASE_URL` to the web origin if it differs from `http://localhost:3000`. The script creates temporary accounts and read-only shares, then deletes each test account.
+
+Run `CHROMIUM_PATH=/path/to/chromium node scripts/provider-smoke.mjs` with the same web origin and the API running on the same host as the test. It uses a temporary account and a loopback HTTP provider to check stale saves across tabs, chat refreshes and legacy citations.
 
 Run `CHROMIUM_PATH=/path/to/chromium node scripts/memory-smoke.mjs` against a disposable Compose instance to exercise token creation, revocation and memory management at desktop and mobile widths. `SMOKE_BASE_URL` defaults to `http://localhost:3000`. The script removes its test account.
 

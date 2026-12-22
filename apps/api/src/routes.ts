@@ -1,8 +1,9 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { createHash, randomUUID } from 'node:crypto';
+import type { PoolClient } from 'pg';
 import { z } from 'zod';
-import { answerWithEvidence, createConversation, lineDiff } from './ai.js';
+import { answerWithEvidence, createConversation, getChatSettings, lineDiff } from './ai.js';
 import { config } from './config.js';
 import { pool } from './db.js';
 import { EMBEDDING_DIMENSIONS, createLocalEmbedding, normalizeSearchText } from './embedding.js';
@@ -21,8 +22,8 @@ import {
   safeAttachmentFilename
 } from './security.js';
 import { createSession, destroySession, hashPassword, requireSessionUser, requireUser, verifyPassword } from './auth.js';
-import { getPrivacyPolicy, normalizePrivacyClass, type PrivacyClass } from './privacy.js';
-import { getProviderConfig, providerFingerprint, serverProviderSummary, validateProviderBaseUrl } from './providers.js';
+import { getPrivacyPolicy, getPrivacySettings, normalizePrivacyClass, type PrivacyClass } from './privacy.js';
+import { providerFingerprint, requiresProviderKey, serverProviderSummary, validateProviderBaseUrl } from './providers.js';
 import {
   applySiteTemplate,
   contentHash as mediaContentHash,
@@ -279,6 +280,23 @@ async function insertMediaChunks(
     );
   }
   return chunks;
+}
+
+// The account row exists even before the first provider or privacy preference is saved.
+async function withSettingsLock<T>(ownerId: string, write: (client: PoolClient) => Promise<T>) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SELECT id FROM users WHERE id = $1 FOR NO KEY UPDATE', [ownerId]);
+    const result = await write(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 export async function registerRoutes(app: FastifyInstance) {
@@ -2175,7 +2193,9 @@ export async function registerRoutes(app: FastifyInstance) {
       rerankerModel: z.string().trim().max(200).optional(),
       ocrModel: z.string().trim().max(200).optional(),
       transcribeModel: z.string().trim().max(200).optional(),
-      apiKey: z.string().max(500).optional(),
+      apiKey: z.string().trim().max(500).optional(),
+      action: z.enum(['save-only', 'activate', 'update']).optional(),
+      enableProvider: z.boolean().optional(),
       isDefault: z.boolean().default(true)
     }).parse(request.body);
     if (input.embeddingDimensions && input.embeddingDimensions !== EMBEDDING_DIMENSIONS) {
@@ -2185,102 +2205,122 @@ export async function registerRoutes(app: FastifyInstance) {
         400
       );
     }
-    const previous = await pool.query<{
-      baseUrl: string | null;
-      embeddingModel: string | null;
-      embeddingVersion: string | null;
-      embeddingDimensions: number | null;
-    }>(
-      `SELECT base_url AS "baseUrl", embedding_model AS "embeddingModel", embedding_version AS "embeddingVersion",
-              embedding_dimensions AS "embeddingDimensions"
-       FROM provider_settings WHERE owner_id = $1 AND provider = $2`,
-      [user.id, providerName]
-    );
     const implicitGateway = providerName !== 'none' && config.AI_BASE_URL;
     if (input.baseUrl || implicitGateway || providerName === 'custom' || providerName === 'ollama') {
       await validateProviderBaseUrl(providerName, input.baseUrl);
     }
-    // Keep an inherited URL null so neither the list nor the save response
-    // exposes the gateway path. The chat form omits vector settings.
-    const baseUrl = input.baseUrl ?? null;
-    const previousSetting = previous.rows[0];
-    const previousEmbedding = previousSetting?.baseUrl === baseUrl && input.embeddingModel === undefined
-      ? previousSetting : undefined;
-    const embeddingModel = input.embeddingModel ?? previousEmbedding?.embeddingModel ?? 'local-hash';
-    const embeddingVersion = input.embeddingVersion ?? previousEmbedding?.embeddingVersion ?? '1';
-    const embeddingDimensions = input.embeddingDimensions ?? previousEmbedding?.embeddingDimensions ?? EMBEDDING_DIMENSIONS;
-    const encryptedApiKey = input.apiKey ? encryptProviderKey(input.apiKey) : '';
-    const result = await pool.query(
-      `INSERT INTO provider_settings
-        (owner_id, provider, base_url, model, embedding_model, embedding_version,
-         embedding_dimensions, reranker_model, ocr_model, transcribe_model,
-         encrypted_api_key, is_default)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULLIF($11, ''), $12)
-       ON CONFLICT (owner_id, provider) DO UPDATE SET
-         base_url = EXCLUDED.base_url,
-         model = EXCLUDED.model,
-         embedding_model = EXCLUDED.embedding_model,
-         embedding_version = EXCLUDED.embedding_version,
-         embedding_dimensions = EXCLUDED.embedding_dimensions,
-         reranker_model = EXCLUDED.reranker_model,
-         ocr_model = EXCLUDED.ocr_model,
-         transcribe_model = EXCLUDED.transcribe_model,
-         encrypted_api_key = COALESCE(EXCLUDED.encrypted_api_key,
-           CASE WHEN provider_settings.base_url IS NOT DISTINCT FROM EXCLUDED.base_url
-                THEN provider_settings.encrypted_api_key END),
-         is_default = EXCLUDED.is_default
-       RETURNING provider, base_url AS "baseUrl", model, embedding_model AS "embeddingModel",
-                 embedding_version AS "embeddingVersion", embedding_dimensions AS "embeddingDimensions",
-                 reranker_model AS "rerankerModel", ocr_model AS "ocrModel",
-                 transcribe_model AS "transcribeModel", is_default AS "isDefault",
-                 (encrypted_api_key IS NOT NULL AND encrypted_api_key <> '') AS "hasApiKey"`,
-      [
-        user.id, providerName, baseUrl, input.model ?? null,
-        embeddingModel, embeddingVersion, embeddingDimensions, input.rerankerModel ?? null,
-        input.ocrModel ?? null, input.transcribeModel ?? null,
-        encryptedApiKey, input.isDefault
-      ]
-    );
-    if (input.isDefault) {
-      await pool.query(`UPDATE provider_settings SET is_default = false WHERE owner_id = $1 AND provider <> $2`, [user.id, providerName]);
-    }
-    const changedEmbedding = previousSetting
-      && (
-        previousSetting.embeddingModel !== embeddingModel
-        || previousSetting.embeddingVersion !== embeddingVersion
-        || previousSetting.embeddingDimensions !== embeddingDimensions
+    // Older forms used false for "Save only". Callers omitting both fields update normally.
+    const saveOnly = input.action ? input.action === 'save-only' : input.enableProvider === false;
+    const activate = input.action ? input.action === 'activate' : input.enableProvider === true;
+    return withSettingsLock(user.id, async client => {
+      let privacy = await getPrivacySettings(user.id, client);
+      if (saveOnly && privacy.policy.cloudAllowed && !privacy.policy.localFirst) {
+        throw new AppError('provider_settings_changed', 'Privacy settings changed. Reload before saving.', 409);
+      }
+      const previous = await client.query<{
+        baseUrl: string | null;
+        embeddingModel: string | null;
+        embeddingVersion: string | null;
+        embeddingDimensions: number | null;
+      }>(
+        `SELECT base_url AS "baseUrl", embedding_model AS "embeddingModel", embedding_version AS "embeddingVersion",
+                embedding_dimensions AS "embeddingDimensions"
+         FROM provider_settings WHERE owner_id = $1 AND provider = $2`,
+        [user.id, providerName]
       );
-    let reembeddingQueued = 0;
-    if (changedEmbedding) {
-      const queued = await pool.query(
-        `INSERT INTO processing_jobs (owner_id, item_id, job_type, status)
-         SELECT $1, i.id, 'reembed', 'pending'
-         FROM knowledge_items i
-         WHERE i.owner_id = $1 AND i.deleted_at IS NULL
-           AND NOT EXISTS (
-             SELECT 1 FROM processing_jobs p
-             WHERE p.owner_id = i.owner_id AND p.item_id = i.id
-               AND p.job_type = 'reembed' AND p.status IN ('pending', 'running')
-           )`,
-        [user.id]
+      // Keep an inherited URL null so neither the list nor the save response
+      // exposes the gateway path. The chat form omits vector settings.
+      const baseUrl = input.baseUrl ?? null;
+      const previousSetting = previous.rows[0];
+      const previousEmbedding = previousSetting?.baseUrl === baseUrl && input.embeddingModel === undefined
+        ? previousSetting : undefined;
+      const embeddingModel = input.embeddingModel ?? previousEmbedding?.embeddingModel ?? 'local-hash';
+      const embeddingVersion = input.embeddingVersion ?? previousEmbedding?.embeddingVersion ?? '1';
+      const embeddingDimensions = input.embeddingDimensions ?? previousEmbedding?.embeddingDimensions ?? EMBEDDING_DIMENSIONS;
+      const encryptedApiKey = input.apiKey ? encryptProviderKey(input.apiKey) : '';
+      const requiresKey = requiresProviderKey(providerName, baseUrl);
+      const result = await client.query(
+        `INSERT INTO provider_settings
+          (owner_id, provider, base_url, model, embedding_model, embedding_version,
+           embedding_dimensions, reranker_model, ocr_model, transcribe_model,
+           encrypted_api_key, is_default)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULLIF($11, ''), $12)
+         ON CONFLICT (owner_id, provider) DO UPDATE SET
+           base_url = EXCLUDED.base_url,
+           model = EXCLUDED.model,
+           embedding_model = EXCLUDED.embedding_model,
+           embedding_version = EXCLUDED.embedding_version,
+           embedding_dimensions = EXCLUDED.embedding_dimensions,
+           reranker_model = EXCLUDED.reranker_model,
+           ocr_model = EXCLUDED.ocr_model,
+           transcribe_model = EXCLUDED.transcribe_model,
+           encrypted_api_key = COALESCE(EXCLUDED.encrypted_api_key,
+             CASE WHEN provider_settings.base_url IS NOT DISTINCT FROM EXCLUDED.base_url
+                  THEN provider_settings.encrypted_api_key END),
+           is_default = EXCLUDED.is_default
+         RETURNING provider, base_url AS "baseUrl", model, embedding_model AS "embeddingModel",
+                   embedding_version AS "embeddingVersion", embedding_dimensions AS "embeddingDimensions",
+                   reranker_model AS "rerankerModel", ocr_model AS "ocrModel",
+                   transcribe_model AS "transcribeModel", is_default AS "isDefault",
+                   (encrypted_api_key IS NOT NULL AND encrypted_api_key <> '') AS "hasApiKey"`,
+        [
+          user.id, providerName, baseUrl, input.model ?? null,
+          embeddingModel, embeddingVersion, embeddingDimensions, input.rerankerModel ?? null,
+          input.ocrModel ?? null, input.transcribeModel ?? null,
+          encryptedApiKey, input.isDefault
+        ]
       );
-      reembeddingQueued = queued.rowCount ?? 0;
-    }
-    return { provider: result.rows[0], reembeddingQueued };
+      const saved = result.rows[0];
+      if (activate && !privacy.hasSavedPolicy && saved.isDefault && providerName !== 'none'
+          && saved.model && (!requiresKey || saved.hasApiKey)) {
+        await client.query('INSERT INTO privacy_policies (owner_id, local_first) VALUES ($1, false)', [user.id]);
+        privacy = await getPrivacySettings(user.id, client);
+      }
+      if (input.isDefault) {
+        await client.query(`UPDATE provider_settings SET is_default = false WHERE owner_id = $1 AND provider <> $2`, [user.id, providerName]);
+      }
+      const changedEmbedding = previousSetting
+        && (
+          previousSetting.embeddingModel !== embeddingModel
+          || previousSetting.embeddingVersion !== embeddingVersion
+          || previousSetting.embeddingDimensions !== embeddingDimensions
+        );
+      let reembeddingQueued = 0;
+      if (changedEmbedding) {
+        const queued = await client.query(
+          `INSERT INTO processing_jobs (owner_id, item_id, job_type, status)
+           SELECT $1, i.id, 'reembed', 'pending'
+           FROM knowledge_items i
+           WHERE i.owner_id = $1 AND i.deleted_at IS NULL
+             AND NOT EXISTS (
+               SELECT 1 FROM processing_jobs p
+               WHERE p.owner_id = i.owner_id AND p.item_id = i.id
+                 AND p.job_type = 'reembed' AND p.status IN ('pending', 'running')
+             )`,
+          [user.id]
+        );
+        reembeddingQueued = queued.rowCount ?? 0;
+      }
+      return { provider: saved, reembeddingQueued, requiresKey, ...privacy };
+    });
   });
 
   app.delete('/api/v1/settings/providers/:provider', async (request, reply) => {
     const user = await requireSessionUser(request);
     const { provider } = request.params as { provider: string };
     const providerName = z.enum(['openai-compatible', 'anthropic', 'ollama', 'custom', 'none']).parse(provider);
-    await pool.query('DELETE FROM provider_settings WHERE owner_id = $1 AND provider = $2', [user.id, providerName]);
+    await withSettingsLock(user.id, client =>
+      client.query('DELETE FROM provider_settings WHERE owner_id = $1 AND provider = $2', [user.id, providerName])
+    );
     return reply.status(204).send();
   });
 
   app.get('/api/v1/settings/providers/active', async (request) => {
     const user = await requireSessionUser(request);
-    const setting = await getProviderConfig(user.id);
+    const { setting, localReason } = await getChatSettings(user.id);
+    if (!setting) return { localReason };
     return {
+      localReason,
       provider: setting.provider,
       model: setting.chatModel,
       embeddingModel: setting.embeddingModel,
@@ -2294,12 +2334,13 @@ export async function registerRoutes(app: FastifyInstance) {
 
   app.get('/api/v1/settings/privacy', async (request) => {
     const user = await requireSessionUser(request);
-    const policy = await getPrivacyPolicy(user.id);
+    const { policy, hasSavedPolicy } = await getPrivacySettings(user.id);
     return {
       policy,
+      hasSavedPolicy,
       visiblePolicy: {
         cloudProcessing: policy.cloudAllowed ? 'allowed by policy' : 'disabled',
-        defaultChannel: policy.localFirst ? 'local' : 'provider',
+        defaultChannel: policy.localFirst || !policy.cloudAllowed ? 'local' : 'provider',
         sensitiveContent: policy.cloudContentScope === 'all' ? 'allowed' : 'local only'
       }
     };
@@ -2313,21 +2354,23 @@ export async function registerRoutes(app: FastifyInstance) {
       cloudContentScope: z.enum(['all', 'standard_only']),
       defaultPrivacyClass: z.enum(['standard', 'sensitive', 'local_only'])
     }).parse(request.body);
-    const result = await pool.query(
-      `INSERT INTO privacy_policies
-        (owner_id, cloud_allowed, local_first, cloud_content_scope, default_privacy_class)
-       VALUES ($1, $2, $3, $4, $5)
-       ON CONFLICT (owner_id) DO UPDATE SET
-         cloud_allowed = EXCLUDED.cloud_allowed,
-         local_first = EXCLUDED.local_first,
-         cloud_content_scope = EXCLUDED.cloud_content_scope,
-         default_privacy_class = EXCLUDED.default_privacy_class
-       RETURNING cloud_allowed AS "cloudAllowed", local_first AS "localFirst",
-                 cloud_content_scope AS "cloudContentScope",
-                 default_privacy_class AS "defaultPrivacyClass"`,
-      [user.id, input.cloudAllowed, input.localFirst, input.cloudContentScope, input.defaultPrivacyClass]
-    );
-    return { policy: result.rows[0] };
+    return withSettingsLock(user.id, async client => {
+      const result = await client.query(
+        `INSERT INTO privacy_policies
+          (owner_id, cloud_allowed, local_first, cloud_content_scope, default_privacy_class)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (owner_id) DO UPDATE SET
+           cloud_allowed = EXCLUDED.cloud_allowed,
+           local_first = EXCLUDED.local_first,
+           cloud_content_scope = EXCLUDED.cloud_content_scope,
+           default_privacy_class = EXCLUDED.default_privacy_class
+         RETURNING cloud_allowed AS "cloudAllowed", local_first AS "localFirst",
+                   cloud_content_scope AS "cloudContentScope",
+                   default_privacy_class AS "defaultPrivacyClass"`,
+        [user.id, input.cloudAllowed, input.localFirst, input.cloudContentScope, input.defaultPrivacyClass]
+      );
+      return { policy: result.rows[0] };
+    });
   });
 
   app.post('/api/v1/settings/api-tokens', async (request, reply) => {

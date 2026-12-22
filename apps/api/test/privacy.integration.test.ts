@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { promises as dns } from 'node:dns';
 import { answerWithEvidence } from '../src/ai.js';
 import { buildApp } from '../src/server.js';
@@ -30,6 +32,185 @@ async function register(app: Awaited<ReturnType<typeof buildApp>>, displayName: 
   assert.equal(response.statusCode, 201);
   return { id: response.json().user.id, email, cookie: sessionCookie(response), csrfToken: response.json().csrfToken as string };
 }
+
+test('saving and enabling a model reaches chat over HTTP and preserves local fallbacks', { skip: !enabled }, async t => {
+  const app = await buildApp();
+  const owner = await register(app, 'Chat');
+  const original = { ...config };
+  config.AI_PROVIDER = 'none';
+  config.AI_BASE_URL = '';
+  config.PROVIDER_ENCRYPTION_KEY = 'a'.repeat(64);
+  const secret = randomUUID();
+  const requests: Array<{ path?: string; authorized: boolean; model: string; prompt: string }> = [];
+  let status = 200;
+  let content = 'Blue [Evidence 1]';
+  const server = createServer(async (request, response) => {
+    let body = '';
+    for await (const chunk of request) body += chunk;
+    const { model, messages } = JSON.parse(body);
+    requests.push({
+      path: request.url, authorized: request.headers.authorization === `Bearer ${secret}`,
+      model, prompt: messages[1].content
+    });
+    response.writeHead(status, { 'content-type': 'application/json' });
+    response.end(JSON.stringify(status === 200 ? { choices: [{ message: { content } }] } : { error: secret }));
+  });
+  t.after(async () => {
+    server.close();
+    Object.assign(config, original);
+    await pool.query('DELETE FROM users WHERE id = $1', [owner.id]);
+    await app.close();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const headers = { cookie: owner.cookie, 'x-csrf-token': owner.csrfToken };
+  const endpoint = '/api/v1/settings/providers';
+  const save = async (model: string, enableProvider: boolean) => {
+    const saved = await app.inject({
+      method: 'PUT', url: `${endpoint}/openai-compatible`, headers,
+      payload: { baseUrl: `http://127.0.0.1:${address.port}/v1`, model, apiKey: secret, enableProvider }
+    });
+    assert.equal(saved.statusCode, 200);
+    assert.ok(!saved.body.includes(secret));
+  };
+  const active = async () => {
+    const response = await app.inject({ method: 'GET', url: `${endpoint}/active`, headers });
+    assert.equal(response.statusCode, 200);
+    assert.ok(!response.body.includes(secret));
+    return response.json();
+  };
+  const question = 'chatfixture';
+  const ask = async (view = 'all') => {
+    const response = await app.inject({ method: 'POST', url: '/api/v1/ai/ask', headers, payload: { question, view } });
+    assert.equal(response.statusCode, 200);
+    assert.ok(!response.body.includes(secret));
+    return response.json();
+  };
+  for (const [privacyClass, body] of [['standard', 'Blue'], ['local_only', 'Confidential']]) {
+    const item = await app.inject({ method: 'POST', url: '/api/v1/items', headers, payload: { title: question, body, privacyClass } });
+    assert.equal(item.statusCode, 201);
+  }
+  assert.equal((await ask()).processing.localReason, 'not_configured');
+  const incomplete = await app.inject({
+    method: 'PUT', url: `${endpoint}/openai-compatible`, headers,
+    payload: { model: 'fixture-model', enableProvider: true }
+  });
+  assert.equal(incomplete.statusCode, 200);
+  assert.equal(incomplete.json().hasSavedPolicy, false);
+  assert.equal((await active()).localReason, 'missing_key');
+  assert.equal((await ask()).processing.localReason, 'missing_key');
+  await save(' ', true);
+  assert.equal((await active()).localReason, 'missing_model');
+  await save('fixture-model', false);
+  assert.equal((await ask()).processing.localReason, 'local_first');
+  assert.equal(requests.length, 0);
+  await save('fixture-model', true);
+  const result = await ask();
+  assert.equal(result.provider, 'openai-compatible');
+  assert.equal(result.message.content, content);
+  assert.deepEqual(result.message.citations.map((citation: { excerpt: string }) => citation.excerpt), ['Blue']);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].path, '/v1/chat/completions');
+  assert.equal(requests[0].model, 'fixture-model');
+  assert.equal(requests[0].authorized, true);
+  assert.match(requests[0].prompt, /chatfixture[\s\S]+Blue/);
+  assert.doesNotMatch(requests[0].prompt, /Confidential/);
+  assert.equal((await active()).model, 'fixture-model');
+  assert.equal((await active()).localReason, null);
+  assert.equal((await ask('favorites')).processing.localReason, 'no_evidence');
+  assert.equal(requests.length, 1);
+  for (const responseStatus of [503, 200]) {
+    status = responseStatus;
+    content = '  ';
+    const fallback = await ask();
+    assert.equal(fallback.provider, 'local-fallback');
+    assert.equal(fallback.processing.localReason, status === 503 ? 'provider_error' : 'empty_response');
+    assert.equal(fallback.processing.model, 'local-evidence-v1');
+    assert.equal(fallback.processing.scope, 'all-matching-content');
+    assert.equal(fallback.processing.excludedCount, 0);
+    assert.equal(fallback.message.citations.length, 2);
+    const history = await app.inject({ method: 'GET', url: `/api/v1/ai/conversations/${fallback.conversationId}`, headers });
+    const reply = history.json().messages.find((message: { role: string }) => message.role === 'assistant');
+    assert.deepEqual(reply.processingMetadata, fallback.processing);
+  }
+  config.PROVIDER_ENCRYPTION_KEY = 'b'.repeat(64);
+  assert.equal((await ask()).processing.localReason, 'invalid_key');
+  assert.equal((await active()).localReason, 'invalid_key');
+  await save(' ', true);
+  assert.equal((await active()).localReason, 'missing_model');
+  assert.equal((await ask()).processing.localReason, 'missing_model');
+  for (const [cloudAllowed, localFirst] of [[true, true], [false, false]]) {
+    const privacy = await app.inject({
+      method: 'PUT', url: '/api/v1/settings/privacy', headers,
+      payload: { cloudAllowed, localFirst, cloudContentScope: 'standard_only', defaultPrivacyClass: 'standard' }
+    });
+    assert.equal(privacy.statusCode, 200);
+    await save('fixture-model', true);
+    assert.equal((await active()).localReason, localFirst ? 'local_first' : 'cloud_disabled');
+    assert.equal((await ask()).provider, 'local');
+  }
+  assert.equal(requests.length, 3);
+});
+
+test('an ask spanning activation never uses the saved-only endpoint with the new policy', { skip: !enabled }, async t => {
+  const app = await buildApp();
+  const owner = await register(app, 'Snapshot');
+  t.after(async () => {
+    await pool.query('DELETE FROM users WHERE id = $1', [owner.id]);
+    await app.close();
+  });
+  const headers = { cookie: owner.cookie, 'x-csrf-token': owner.csrfToken };
+  const save = (model: string, action: 'activate' | 'save-only') => app.inject({
+    method: 'PUT', url: '/api/v1/settings/providers/custom', headers,
+    payload: { baseUrl: `http://127.0.0.1:11434/${model}`, model, action }
+  });
+  const question = 'snapshotfixture';
+  const item = await app.inject({ method: 'POST', url: '/api/v1/items', headers, payload: { title: question, body: 'Blue' } });
+  assert.equal(item.statusCode, 201);
+  const ask = async () => {
+    const response = await app.inject({ method: 'POST', url: '/api/v1/ai/ask', headers, payload: { question } });
+    assert.equal(response.statusCode, 200);
+    return response.json().processing.model;
+  };
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    calls.push(url);
+    return Response.json({ choices: [{ message: { content: 'Blue' } }] });
+  });
+  assert.equal((await save('old', 'save-only')).statusCode, 200);
+
+  // Pause after the provider read. A separate privacy query would see the later commit.
+  const query = pool.query.bind(pool);
+  const activated = Promise.withResolvers<void>();
+  let intercepted = false;
+  const hook = t.mock.method(pool, 'query', async (sql: string, values: unknown[]) => {
+    if (!intercepted && sql.includes('FROM provider_settings')) {
+      intercepted = true;
+      const snapshot = await query(sql, values);
+      hook.mock.restore();
+      try {
+        assert.equal((await save('new', 'activate')).statusCode, 200);
+      } finally {
+        activated.resolve();
+      }
+      return snapshot;
+    }
+    if (intercepted && sql.includes('FROM privacy_policies')) await activated.promise;
+    return query(sql, values);
+  });
+  assert.equal(await ask(), 'local-evidence-v1');
+  assert.ok(intercepted);
+  assert.deepEqual(calls, []);
+
+  // A second tab still has the original save-only form, even for the same provider type.
+  const stale = await save('stale', 'save-only');
+  assert.equal(stale.statusCode, 409);
+  assert.equal(stale.json().error.code, 'provider_settings_changed');
+  assert.equal(await ask(), 'new');
+  assert.deepEqual(calls, ['http://127.0.0.1:11434/new/v1/chat/completions']);
+});
 
 test('provider settings and requests share endpoint rules and isolate account credentials', { skip: !enabled }, async t => {
   const app = await buildApp();
@@ -343,6 +524,7 @@ for (const cloudContentScope of ['standard_only', 'all']) {
     }
     const localOnly = await app.inject({ method: 'POST', url: '/api/v1/ai/ask', headers, payload: { question } });
     assert.equal(localOnly.json().processing.channel, 'local');
+    assert.equal(localOnly.json().processing.localReason, 'private_evidence');
     assert.equal((await evaluate()).statusCode, 200);
     assert.equal(prompts.length, 2);
     assert.equal(embeddings.length, allowed.length);
