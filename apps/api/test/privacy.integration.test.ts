@@ -302,12 +302,15 @@ async function chatFixture(t: test.TestContext) {
     assert.deepEqual([afterChat - before, prompts.length - afterChat], [calls, calls], question);
     const ids = expected.map(item => item.id).sort();
     assert.deepEqual(evaluation.retrievedItemIds.sort(), ids);
-    for (const citations of [chat.message.citations, evaluation.citations]) {
+    const history = await app.inject({ method: 'GET', url: `/api/v1/ai/conversations/${chat.conversationId}`, headers });
+    assert.equal(history.statusCode, 200);
+    const saved = history.json().messages.find((message: { id: string }) => message.id === chat.message.id);
+    for (const citations of [chat.message.citations, saved.citations, evaluation.citations]) {
       assert.deepEqual(citations.map((c: { itemId: string }) => c.itemId).sort(), ids);
       for (const item of expected) {
         const citation = citations.find((c: { itemId: string }) => c.itemId === item.id);
         assert.equal(citation.excerpt, item.body.slice(0, 360));
-        if (citations === chat.message.citations) assert.equal(citation.locator.position, item.position ?? 0);
+        if (citations !== evaluation.citations) assert.equal(citation.locator.position, item.position ?? 0);
       }
     }
     for (const prompt of prompts.slice(before)) {
@@ -362,6 +365,29 @@ test('late matches reach both the HTTP provider and citation previews in chat an
   await checkEvidence('帮我总结关于架构或技术选型的笔记', [
     { id: designId, body: design.slice(0, 4_000), position: weather.length }
   ]);
+});
+
+test('order excerpts use the entire identifier even after a longer order number', { skip: !enabled }, async t => {
+  const { add, checkEvidence } = await chatFixture(t);
+  const prefix = '订单1234今天发货。\n' + Array.from({ length: 400 }, (_, i) => `订单${2200 + i}已发货。\n`).join('');
+  const question = '订单123什么时候发货？';
+  await add('其他发货记录', prefix.trimEnd());
+  await checkEvidence(question, []);
+  const body = '订单123明天发货。';
+  const id = await add('发货记录', prefix + body);
+  await checkEvidence(question, [{ id, body, position: 4412 }]);
+});
+
+test('English excerpts locate stemmed body matches when the identifier is in the title', { skip: !enabled }, async t => {
+  const { add, checkEvidence } = await chatFixture(t);
+  const prefix = '今天阳光明媚，天气晴朗。'.repeat(360);
+  const body = 'Installation instructions for Windows developers using Visual Studio with .NET and the SDK.';
+  const id = await add('C#', prefix + body);
+  await checkEvidence('How do I install C#?', [{ id, body, position: 4320 }]);
+  const heading = 'C++ 📘\n' + prefix;
+  const cpp = 'Installing a compiler on Linux.';
+  const cppId = await add('C++', heading + cpp);
+  await checkEvidence('How do I install C++?', [{ id: cppId, body: cpp, position: heading.length }]);
 });
 
 test('a local hash collision cannot supply evidence or hide relevant notes', { skip: !enabled }, async t => {

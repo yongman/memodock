@@ -1,4 +1,5 @@
 import type { PoolClient } from 'pg';
+import { evidenceIdentifier } from './embedding.js';
 import { AppError } from './errors.js';
 import { canSendToCloud, type PrivacyClass, type PrivacyPolicy } from './privacy.js';
 import { createProvider, getProviderSnapshot, requiresProviderKey, resolveProviderConfig, type ChatMessage, type ProviderConfig } from './providers.js';
@@ -13,24 +14,58 @@ type Evidence = {
 
 const evidenceLimit = 4_000;
 
+type PassageQuery = {
+  topic?: RegExp;
+  identifiers: Set<string>;
+  phrases: string[];
+};
+
+type PassageSource = Pick<Evidence, 'title' | 'body'> & { matchedWords?: string[] | null };
+
+function passageIndex({ title, body, matchedWords }: PassageSource, { topic, identifiers, phrases }: PassageQuery) {
+  if (topic) {
+    const match = topic.exec(body);
+    return match ? match.index + (match[1]?.length ?? 0) : -1;
+  }
+
+  // Only a whole identifier can anchor the excerpt. A shorter number can be
+  // a prefix of an unrelated order many pages before the actual match.
+  let repeatedTitle = -1;
+  let wordIndex = -1;
+  if (identifiers.size || matchedWords?.length) {
+    const tokens = new RegExp(evidenceIdentifier.source, 'gi');
+    const titleTokens = new Set(matchedWords?.length ? title.toLowerCase().match(tokens) : []);
+    const words = new Set(matchedWords);
+    for (const match of body.matchAll(tokens)) {
+      const token = match[0].toLowerCase();
+      if (!identifiers.has(token) && !words.has(token)) continue;
+      // If the title already supplies an identifier, look for the remaining
+      // question terms in the body before settling for a repeated heading.
+      if (titleTokens.has(token)) {
+        if (repeatedTitle < 0) repeatedTitle = match.index;
+      } else if (identifiers.has(token)) {
+        return match.index;
+      } else if (wordIndex < 0) {
+        wordIndex = match.index;
+      }
+    }
+  }
+  const text = body.toLowerCase();
+  for (const phrase of phrases) {
+    const index = text.indexOf(phrase);
+    if (index >= 0) return index;
+  }
+  return wordIndex >= 0 ? wordIndex : repeatedTitle;
+}
+
 // The card shows 120 characters. Keep up to half of that for context before
 // the match, preferring a sentence boundary. The stored locator uses the same
 // offset as the text sent to the provider.
-export function evidencePassage(body: string, topic: RegExp | undefined, phrases: string[]) {
-  let index = -1;
-  if (topic) {
-    const match = topic.exec(body);
-    if (match) index = match.index + (match[1]?.length ?? 0);
-  } else {
-    const text = body.toLowerCase();
-    for (const phrase of phrases) {
-      index = text.indexOf(phrase);
-      if (index >= 0) break;
-    }
-  }
-
+export function evidencePassage(source: PassageSource, query: PassageQuery) {
+  const { body } = source;
+  const index = body.length > 120 ? passageIndex(source, query) : -1;
   let position = 0;
-  if (index > 60 && body.length > 120) {
+  if (index > 60) {
     const context = body.slice(index - 60, index);
     const sentence = context.split(/[\r\n。！？!?；;]|\.\s/).at(-1)!.trimStart();
     position = index - sentence.length;

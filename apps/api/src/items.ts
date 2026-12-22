@@ -201,6 +201,7 @@ export async function findItems(ownerId: string, input: SearchInput, requiredTer
   }
 
   let score = '0::float8';
+  let passageWords = '';
   if (query && !topic) {
     params.push(query);
     const queryIndex = params.length;
@@ -218,6 +219,16 @@ export async function findItems(ownerId: string, input: SearchInput, requiredTer
     const additionalMatch = evidence
       ? `to_tsvector('english', i.title || ' ' || i.body) @@ plainto_tsquery('english', $${queryIndex})`
       : `(i.embedding IS NOT NULL AND (i.embedding <=> $${vectorIndex}::vector) < 0.85)`;
+    if (evidence && /[a-z]/i.test(query)) {
+      // The simple index preserves unstemmed forms. Check each distinct body
+      // word once, since a title can supply other parts of the English query.
+      passageWords = `CASE WHEN length(i.body) > 120 THEN ARRAY(
+        SELECT word FROM unnest(tsvector_to_array(to_tsvector('simple', i.body))) AS word
+        WHERE word ~ '[a-z]'
+          AND tsvector_to_array(to_tsvector('english', word))
+              && tsvector_to_array(to_tsvector('english', $${queryIndex}))
+      ) END AS "matchedWords",`;
+    }
     conditions.push(`(
       to_tsvector('simple', coalesce(i.title, '') || ' ' || coalesce(i.body, ''))
         @@ ${textQuery}
@@ -253,6 +264,7 @@ export async function findItems(ownerId: string, input: SearchInput, requiredTer
             i.index_status AS "indexStatus", i.index_error AS "indexError",
             i.created_at AS "createdAt", i.updated_at AS "updatedAt",
             ${score} AS score,
+            ${passageWords}
             COALESCE(NULLIF(substring(i.body from 1 for 360), ''), '没有正文') AS snippet,
             COALESCE((SELECT json_agg(json_build_object('id', t.id, 'name', t.name) ORDER BY t.name)
                       FROM item_tags it JOIN tags t ON t.id = it.tag_id WHERE it.item_id = i.id), '[]') AS tags,

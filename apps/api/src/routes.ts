@@ -194,11 +194,15 @@ async function findEvidence(ownerId: string, input: SearchInput) {
   if (!rows.length && terms.length) {
     rows = await findItems(ownerId, { ...input, q: undefined }, terms);
   }
-  const phrases = [query.toLowerCase(), ...identifiers, ...terms];
+  const passageQuery = {
+    topic,
+    identifiers: new Set(identifiers),
+    phrases: [query.toLowerCase(), ...terms].filter(phrase => !identifiers.includes(phrase))
+  };
   return rows.map((item) => ({
     id: item.id as string,
     title: item.title as string,
-    ...evidencePassage(item.body, topic, phrases),
+    ...evidencePassage(item, passageQuery),
     sourceUrl: item.sourceUrl as string | null,
     privacyClass: item.privacyClass as PrivacyClass
   }));
