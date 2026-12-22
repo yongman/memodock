@@ -24,3 +24,11 @@ test('Chinese question terms preserve distinct qualifiers and skip broad or trun
   assert.deepEqual(chineseQuestionTerms('海棠 A B C D E F G H'), []);
   assert.deepEqual(chineseQuestionTerms('海棠'.repeat(251)), []);
 });
+
+test('Chinese questions retain identifiers and distinguish date phrases from topic words', () => {
+  assert.deepEqual(chineseQuestionTerms('请问C++怎么安装？'), ['c++', '安装']);
+  assert.deepEqual(chineseQuestionTerms('请问C#怎么安装？'), ['c#', '安装']);
+  assert.deepEqual(chineseQuestionTerms('订单A-1234几号到？'), ['订单', 'a-1234', '到']);
+  assert.deepEqual(chineseQuestionTerms('发布会什么时候会开始？'), ['发布', '会', '开始']);
+  assert.deepEqual(chineseQuestionTerms('海棠计划哪天开会？'), ['海棠', '计划', '开会']);
+});

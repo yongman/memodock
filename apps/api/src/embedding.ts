@@ -51,16 +51,29 @@ const questionWords = new Set([
   '哪些', '哪个', '什么', '什么时候', '何时', '时间', '时候', '多少', '如何', '怎么', '哪里', '为什么'
 ]);
 const genericTerms = new Set(['项目', '计划', '上线', '最近', '收藏', '知识', '知识库']);
+// Share the same token boundaries with PostgreSQL. Capture the whole identifier
+// so splitting the question preserves names such as C++, C# and order-123.
+export const evidenceIdentifier = /([a-z0-9_+#]+(?:[./-][a-z0-9_+#]+)*)/;
 
 // Postgres simple text search and local-hash can both treat a Chinese clause as one token.
 export function chineseQuestionTerms(question: string) {
   // Keep the original search for long prompts. A prefix could omit a qualifier.
   if (question.length > 500) return [];
-  const query = normalizeSearchText(question);
+  const query = normalizeSearchText(question).toLowerCase().replace(/哪一天|哪天|几号/g, '什么时候');
   if (!/\p{Script=Han}/u.test(query)) return [];
   const terms = new Set<string>();
-  for (const { segment, isWordLike } of chineseWords.segment(query)) {
-    if (isWordLike && !questionWords.has(segment)) terms.add(segment.toLowerCase());
+  for (const part of query.split(evidenceIdentifier)) {
+    if (evidenceIdentifier.test(part)) {
+      terms.add(part);
+      continue;
+    }
+    let afterWhen = false;
+    for (const { segment, isWordLike } of chineseWords.segment(part)) {
+      if (!isWordLike) continue;
+      // Only discard the auxiliary 会 following a date question. Keep 发布会 and 会议.
+      if (!questionWords.has(segment) && !(afterWhen && segment === '会')) terms.add(segment);
+      afterWhen = segment === '什么时候' || segment === '何时';
+    }
   }
   if (terms.size > 8) return [];
   const keywords = [...terms];

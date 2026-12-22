@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { pool } from './db.js';
-import { EMBEDDING_DIMENSIONS, normalizeSearchText, vectorLiteral } from './embedding.js';
+import { EMBEDDING_DIMENSIONS, evidenceIdentifier, normalizeSearchText, vectorLiteral } from './embedding.js';
 import { AppError } from './errors.js';
 import { contentHash as mediaContentHash } from './media.js';
 import { getPrivacyPolicy, normalizePrivacyClass, type PrivacyClass, type PrivacyPolicy } from './privacy.js';
@@ -154,14 +154,25 @@ export async function findItems(ownerId: string, input: SearchInput, requiredTer
     conditions.push(`i.created_at < ($${params.length}::date + interval '1 day')`);
   }
 
-  let score = '0::float8';
   if (requiredTerms.length) {
-    // Require every term in the same note, treating punctuation as literal text.
+    const text = `lower(i.title || ' ' || i.body)`;
+    const identifiers = requiredTerms.filter(term => evidenceIdentifier.test(term));
     for (const term of requiredTerms) {
       params.push(term);
-      conditions.push(`strpos(lower(i.title || ' ' || i.body), $${params.length}) > 0`);
+      conditions.push(`strpos(${text}, $${params.length}) > 0`);
     }
-  } else if (query) {
+    if (identifiers.length) {
+      // Check whole tokens after the cheap substring filters. Han characters can
+      // border identifiers directly, so SQL word boundaries would miss 订单1234.
+      params.push(evidenceIdentifier.source, identifiers);
+      conditions.push(`ARRAY(
+        SELECT token[1] FROM regexp_matches(${text}, $${params.length - 1}, 'g') AS token
+      ) @> $${params.length}::text[]`);
+    }
+  }
+
+  let score = '0::float8';
+  if (query) {
     params.push(query);
     const queryIndex = params.length;
     params.push(vectorLiteral(query));
