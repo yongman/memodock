@@ -183,6 +183,8 @@ npm run build
 
 To check both languages on desktop and mobile, run `CHROMIUM_PATH=/path/to/chromium node scripts/language-smoke.mjs` on a disposable instance. Set `SMOKE_BASE_URL` to the web origin if it differs from `http://localhost:3000`. The script creates temporary accounts and read-only shares, then deletes each test account.
 
+Run `CHROMIUM_PATH=/path/to/chromium node scripts/provider-smoke.mjs` with the same web origin and the API running on the same host as the test. It uses a temporary account and a loopback HTTP provider to check stale saves across tabs, chat refreshes and legacy citations.
+
 Run `CHROMIUM_PATH=/path/to/chromium node scripts/memory-smoke.mjs` against a disposable Compose instance to exercise token creation, revocation and memory management at desktop and mobile widths. `SMOKE_BASE_URL` defaults to `http://localhost:3000`. The script removes its test account.
 
 For a disposable full Compose instance, run the following checks. The smoke script creates a test account, retries the same capture, verifies search and citations, then deletes the item. Set `SMOKE_BASE_URL` if you changed the web port.

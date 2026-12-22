@@ -1,5 +1,5 @@
 import { t, formatNumber, providerLabel, locale } from '../i18n.js';
-import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from 'react';
+import { FormEvent, KeyboardEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { formatRelativeDate, request } from '../api.js';
 import { createClientId } from '../client-id.js';
 import { Icon } from '../components/Icons.js';
@@ -29,10 +29,10 @@ function localExplanation(reason?: string | null) {
 
 function AnswerTrace({ metadata }: { metadata: NonNullable<Message['processingMetadata']> }) {
   const cloud = metadata.channel === 'cloud';
-  // Older fallback messages recorded the attempted model and scope.
+  // Older empty completions used the filtered evidence. Exceptions used all matches.
   const fallback = metadata.provider === 'local-fallback';
   const reason = metadata.localReason ?? (fallback ? 'provider_error' : null);
-  const model = fallback ? 'local-evidence-v1' : metadata.model ?? 'local-evidence-v1';
+  const model = cloud && metadata.model ? metadata.model : 'local-evidence-v1';
   return (
     <div className="chat-trace-meta">
       <span>{t('Channel')} {cloud ? t('Cloud') : t('Local')}</span>
@@ -73,6 +73,7 @@ export function AiPage({
   const [asking, setAsking] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const endRef = useRef<HTMLDivElement>(null);
+  const settingsRequest = useRef<AbortController | null>(null);
 
   const loadConversations = async () => {
     try {
@@ -83,16 +84,33 @@ export function AiPage({
     }
   };
 
+  const refreshSettings = useCallback(async () => {
+    settingsRequest.current?.abort();
+    const controller = new AbortController();
+    settingsRequest.current = controller;
+    setSettings(undefined);
+    try {
+      const data = await request('/api/v1/settings/providers/active', { signal: controller.signal });
+      if (!controller.signal.aborted) setSettings(data);
+    } catch {
+      if (!controller.signal.aborted) setSettings(null);
+    }
+  }, []);
+
   useEffect(() => {
     void loadConversations();
-    const controller = new AbortController();
-    request('/api/v1/settings/providers/active', { signal: controller.signal })
-      .then(setSettings)
-      .catch(() => {
-        if (!controller.signal.aborted) setSettings(null);
-      });
-    return () => controller.abort();
-  }, []);
+    void refreshSettings();
+    const onReturn = () => {
+      if (!document.hidden) void refreshSettings();
+    };
+    window.addEventListener('focus', onReturn);
+    document.addEventListener('visibilitychange', onReturn);
+    return () => {
+      settingsRequest.current?.abort();
+      window.removeEventListener('focus', onReturn);
+      document.removeEventListener('visibilitychange', onReturn);
+    };
+  }, [refreshSettings]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -110,6 +128,7 @@ export function AiPage({
   };
 
   const startNewChat = () => {
+    void refreshSettings();
     setConversationId(undefined);
     setMessages([]);
     setShowHistory(false);

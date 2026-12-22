@@ -185,6 +185,8 @@ npm run build
 
 在一次性测试实例上运行 `CHROMIUM_PATH=/path/to/chromium node scripts/language-smoke.mjs`，可验证中英文桌面和移动端主流程。网页地址默认为 `http://localhost:3000`，可用 `SMOKE_BASE_URL` 指定。脚本创建临时账号和只读分享，结束后删除测试账号。
 
+使用相同的网页地址，在 API 所在主机上运行 `CHROMIUM_PATH=/path/to/chromium node scripts/provider-smoke.mjs`。脚本使用临时账号和本机 HTTP 模拟服务商，验证跨标签页保存冲突、问答配置刷新和旧版历史引用。
+
 在一次性完整 Compose 测试实例上可运行以下检查。冒烟脚本会创建测试账号，重复提交同一条记录，验证搜索和引用，再删除该条目。若调整过网页端口，请先设置 `SMOKE_BASE_URL`。
 
 ```bash

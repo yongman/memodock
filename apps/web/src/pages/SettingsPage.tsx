@@ -72,8 +72,8 @@ export function SettingsPage({
       .catch(loadFailed);
   }, []);
 
-  const saveProvider = async (enableProvider: boolean) => {
-    if (!providerReady) return;
+  const saveProvider = async (action: 'save-only' | 'activate' | 'update') => {
+    if (!providerReady || !savedPrivacy) return;
     setProviderReady(false);
     try {
       const saved = await request(`/api/v1/settings/providers/${provider}`, {
@@ -82,7 +82,7 @@ export function SettingsPage({
           baseUrl: baseUrl.trim() || undefined,
           model: model.trim() || undefined,
           apiKey: apiKey || undefined,
-          enableProvider,
+          action,
           isDefault: true
         })
       });
@@ -91,7 +91,7 @@ export function SettingsPage({
       setProviders([saved.provider, ...providers.filter(entry => entry.provider !== provider)
         .map(entry => ({ ...entry, isDefault: false }))]);
       setSavedPrivacy({ policy: saved.policy, hasSavedPolicy: saved.hasSavedPolicy });
-      if (enableProvider) setPolicy(saved.policy);
+      if (action === 'activate') setPolicy(saved.policy);
       if (provider !== 'none' && !saved.provider.model) {
         onStatus(t('Settings saved. Chat will use local evidence until you enter a model name.'));
       } else if (saved.requiresKey && !saved.provider.hasApiKey) {
@@ -256,7 +256,7 @@ export function SettingsPage({
             )}
             <form onSubmit={event => {
               event.preventDefault();
-              void saveProvider(false);
+              void saveProvider(canActivate || privacyBlocksChat ? 'save-only' : 'update');
             }}>
               <label>
                 {t('Provider')}
@@ -312,7 +312,7 @@ export function SettingsPage({
               )}
               <div className="row-actions">
                 {canActivate && (
-                  <button className="primary-button" disabled={!providerReady} type="button" onClick={() => void saveProvider(true)}>
+                  <button className="primary-button" disabled={!providerReady} type="button" onClick={() => void saveProvider('activate')}>
                     {t('Save and use model')}
                   </button>
                 )}

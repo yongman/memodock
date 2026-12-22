@@ -154,6 +154,64 @@ test('saving and enabling a model reaches chat over HTTP and preserves local fal
   assert.equal(requests.length, 3);
 });
 
+test('an ask spanning activation never uses the saved-only endpoint with the new policy', { skip: !enabled }, async t => {
+  const app = await buildApp();
+  const owner = await register(app, 'Snapshot');
+  t.after(async () => {
+    await pool.query('DELETE FROM users WHERE id = $1', [owner.id]);
+    await app.close();
+  });
+  const headers = { cookie: owner.cookie, 'x-csrf-token': owner.csrfToken };
+  const save = (model: string, action: 'activate' | 'save-only') => app.inject({
+    method: 'PUT', url: '/api/v1/settings/providers/custom', headers,
+    payload: { baseUrl: `http://127.0.0.1:11434/${model}`, model, action }
+  });
+  const question = 'snapshotfixture';
+  const item = await app.inject({ method: 'POST', url: '/api/v1/items', headers, payload: { title: question, body: 'Blue' } });
+  assert.equal(item.statusCode, 201);
+  const ask = async () => {
+    const response = await app.inject({ method: 'POST', url: '/api/v1/ai/ask', headers, payload: { question } });
+    assert.equal(response.statusCode, 200);
+    return response.json().processing.model;
+  };
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    calls.push(url);
+    return Response.json({ choices: [{ message: { content: 'Blue' } }] });
+  });
+  assert.equal((await save('old', 'save-only')).statusCode, 200);
+
+  // Pause after the provider read. A separate privacy query would see the later commit.
+  const query = pool.query.bind(pool);
+  const activated = Promise.withResolvers<void>();
+  let intercepted = false;
+  const hook = t.mock.method(pool, 'query', async (sql: string, values: unknown[]) => {
+    if (!intercepted && sql.includes('FROM provider_settings')) {
+      intercepted = true;
+      const snapshot = await query(sql, values);
+      hook.mock.restore();
+      try {
+        assert.equal((await save('new', 'activate')).statusCode, 200);
+      } finally {
+        activated.resolve();
+      }
+      return snapshot;
+    }
+    if (intercepted && sql.includes('FROM privacy_policies')) await activated.promise;
+    return query(sql, values);
+  });
+  assert.equal(await ask(), 'local-evidence-v1');
+  assert.ok(intercepted);
+  assert.deepEqual(calls, []);
+
+  // A second tab still has the original save-only form, even for the same provider type.
+  const stale = await save('stale', 'save-only');
+  assert.equal(stale.statusCode, 409);
+  assert.equal(stale.json().error.code, 'provider_settings_changed');
+  assert.equal(await ask(), 'new');
+  assert.deepEqual(calls, ['http://127.0.0.1:11434/new/v1/chat/completions']);
+});
+
 test('provider settings and requests share endpoint rules and isolate account credentials', { skip: !enabled }, async t => {
   const app = await buildApp();
   const owner = await register(app, 'LAN');

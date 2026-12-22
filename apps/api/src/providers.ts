@@ -4,7 +4,7 @@ import { config } from './config.js';
 import { pool } from './db.js';
 import { AppError } from './errors.js';
 import { createLocalEmbedding, EMBEDDING_DIMENSIONS } from './embedding.js';
-import { canSendToCloud, getPrivacyPolicy, type PrivacyClass, type PrivacyPolicy } from './privacy.js';
+import { canSendToCloud, defaultPolicy, privacyPolicyQuery, type PrivacyClass, type PrivacyPolicy } from './privacy.js';
 import {
   assertProviderUrlSafe,
   decryptProviderKey,
@@ -228,29 +228,44 @@ class AnthropicProvider implements UnifiedProvider {
   }
 }
 
-export async function getProviderConfig(ownerId: string): Promise<ProviderConfig> {
-  const result = await pool.query<{
-    id: string;
-    provider: ProviderName;
-    baseUrl: string | null;
-    model: string | null;
-    encryptedApiKey: string | null;
-    embeddingModel: string | null;
-    embeddingVersion: string;
-    embeddingDimensions: number;
-    rerankerModel: string | null;
-    ocrModel: string | null;
-    transcribeModel: string | null;
-  }>(
-    `SELECT id, provider, base_url AS "baseUrl", model, encrypted_api_key AS "encryptedApiKey",
-            embedding_model AS "embeddingModel", embedding_version AS "embeddingVersion",
-            embedding_dimensions AS "embeddingDimensions", reranker_model AS "rerankerModel",
-            ocr_model AS "ocrModel", transcribe_model AS "transcribeModel"
-     FROM provider_settings WHERE owner_id = $1
-     ORDER BY is_default DESC, updated_at DESC LIMIT 1`,
+type ProviderRow = {
+  id: string;
+  provider: ProviderName;
+  baseUrl: string | null;
+  model: string | null;
+  encryptedApiKey: string | null;
+  embeddingModel: string | null;
+  embeddingVersion: string;
+  embeddingDimensions: number;
+  rerankerModel: string | null;
+  ocrModel: string | null;
+  transcribeModel: string | null;
+};
+
+// Both scalar subqueries use one statement snapshot, even if either row is absent.
+export async function getProviderSnapshot(ownerId: string) {
+  const result = await pool.query<{ provider: ProviderRow | null; policy: PrivacyPolicy | null }>(
+    `SELECT (SELECT row_to_json(saved) FROM (
+       SELECT id, provider, base_url AS "baseUrl", model, encrypted_api_key AS "encryptedApiKey",
+              embedding_model AS "embeddingModel", embedding_version AS "embeddingVersion",
+              embedding_dimensions AS "embeddingDimensions", reranker_model AS "rerankerModel",
+              ocr_model AS "ocrModel", transcribe_model AS "transcribeModel"
+       FROM provider_settings WHERE owner_id = $1
+       ORDER BY is_default DESC, updated_at DESC LIMIT 1
+     ) saved) AS provider,
+     (SELECT row_to_json(policy) FROM (${privacyPolicyQuery}) policy) AS policy`,
     [ownerId]
   );
-  const row = result.rows[0];
+  const { provider, policy } = result.rows[0];
+  return { provider, policy: policy ?? defaultPolicy };
+}
+
+export async function getProviderConfig(ownerId: string): Promise<ProviderConfig> {
+  const { provider } = await getProviderSnapshot(ownerId);
+  return resolveProviderConfig(provider);
+}
+
+export async function resolveProviderConfig(row: ProviderRow | null): Promise<ProviderConfig> {
   let apiKey = row ? row.encryptedApiKey : config.AI_API_KEY || null;
   if (row?.encryptedApiKey) {
     if (row.encryptedApiKey.startsWith('v1:')) {
@@ -289,11 +304,14 @@ export function createProvider(setting: ProviderConfig): UnifiedProvider {
 export async function createEmbeddingForProvider(
   ownerId: string, input: string, privacyClass: PrivacyClass, policy?: PrivacyPolicy
 ): Promise<EmbeddingResult> {
-  const setting = await getProviderConfig(ownerId);
+  const snapshot = await getProviderSnapshot(ownerId);
+  const setting = await resolveProviderConfig(snapshot.provider);
   if (setting.provider === 'none' || !setting.embeddingModel || setting.embeddingModel === 'local-hash') {
     return localEmbedding(input);
   }
-  if (!canSendToCloud(policy ?? await getPrivacyPolicy(ownerId), privacyClass)) return localEmbedding(input);
+  if (!canSendToCloud(snapshot.policy, privacyClass) || (policy && !canSendToCloud(policy, privacyClass))) {
+    return localEmbedding(input);
+  }
   const provider = createProvider(setting);
   try {
     return await provider.embed(input, setting.embeddingModel, setting.embeddingVersion);

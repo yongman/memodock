@@ -1,7 +1,7 @@
 import type { PoolClient } from 'pg';
 import { AppError } from './errors.js';
-import { getPrivacyPolicy, canSendToCloud, type PrivacyClass, type PrivacyPolicy } from './privacy.js';
-import { createProvider, getProviderConfig, requiresProviderKey, type ChatMessage, type ProviderConfig } from './providers.js';
+import { canSendToCloud, type PrivacyClass, type PrivacyPolicy } from './privacy.js';
+import { createProvider, getProviderSnapshot, requiresProviderKey, resolveProviderConfig, type ChatMessage, type ProviderConfig } from './providers.js';
 
 type Evidence = {
   id: string;
@@ -79,15 +79,13 @@ function chatLocalReason(setting: ProviderConfig | null, policy: PrivacyPolicy) 
 }
 
 export async function getChatSettings(ownerId: string) {
-  const [setting, policy] = await Promise.all([
-    getProviderConfig(ownerId).catch(error => {
-      if (error instanceof AppError && ['provider_key_invalid', 'provider_encryption_unconfigured'].includes(error.code)) {
-        return null;
-      }
-      throw error;
-    }),
-    getPrivacyPolicy(ownerId)
-  ]);
+  const { provider, policy } = await getProviderSnapshot(ownerId);
+  const setting = await resolveProviderConfig(provider).catch(error => {
+    if (error instanceof AppError && ['provider_key_invalid', 'provider_encryption_unconfigured'].includes(error.code)) {
+      return null;
+    }
+    throw error;
+  });
   return { setting, policy, localReason: chatLocalReason(setting, policy) };
 }
 

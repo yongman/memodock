@@ -505,6 +505,7 @@ export const chinese = {
   'Save provider settings': '保存服务商设置',
   'Save and use model': '保存并使用模型',
   'Save only': '仅保存',
+  'Privacy settings changed in another tab. Reload before saving the provider.': '隐私设置已在其他页面更改。请刷新页面后再保存服务商设置。',
   'Provider saved. Privacy settings keep chat in local evidence mode.': '服务商已保存。根据当前隐私设置，问答仍使用本地证据模式。',
   'Using the model turns off local-first processing. Q&A and evaluations send your question and matching standard items to the provider. Cloud indexing can also process standard items.': '选择「保存并使用模型」会关闭本地优先。问答和评测会将问题原文及匹配的普通条目发送给服务商，云端向量索引也可处理普通条目。',
   'To use this model, allow cloud processing and turn off local-first processing in Privacy settings.': '如需使用此模型，请在「隐私处理范围」中允许云端处理并关闭「优先使用本地模型或本地证据模式」。',

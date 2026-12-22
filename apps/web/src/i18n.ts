@@ -99,6 +99,7 @@ const errors: Record<string, Message> = {
   share_not_found: 'This link has expired',
   unsafe_provider_url: 'Check the provider URL.',
   provider_error: 'The model provider is unavailable.',
+  provider_settings_changed: 'Privacy settings changed in another tab. Reload before saving the provider.',
   provider_encryption_unconfigured: 'The server needs an encryption key to save provider credentials.',
   invalid_import: 'Choose a valid MemoDock backup.',
   import_too_large: 'Import up to 2,000 items at a time.',
