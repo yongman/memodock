@@ -40,6 +40,7 @@ export function SettingsPage({
   const [newToken, setNewToken] = useState('');
   const [importFile, setImportFile] = useState<File | null>(null);
   const savedProvider = providers.find(entry => entry.provider === provider);
+  const selectedSetting = savedProvider ?? (serverDefault?.provider === provider ? serverDefault : null);
   const keepKey = savedProvider?.hasApiKey && (savedProvider.baseUrl ?? '') === baseUrl.trim();
 
   function selectProvider(name: string, setting?: Pick<ProviderSetting, 'baseUrl' | 'model'> | null) {
@@ -74,7 +75,7 @@ export function SettingsPage({
         method: 'PUT',
         body: JSON.stringify({
           baseUrl: baseUrl.trim() || undefined,
-          model: model || undefined,
+          model: model.trim() || undefined,
           apiKey: apiKey || undefined,
           isDefault: true
         })
@@ -83,7 +84,9 @@ export function SettingsPage({
       setServerDefault(null);
       setProviders([saved.provider, ...providers.filter(entry => entry.provider !== provider)
         .map(entry => ({ ...entry, isDefault: false }))]);
-      onStatus(t('Model settings saved. Keys are encrypted on the server.'));
+      onStatus(saved.provider.provider !== 'none' && !saved.provider.model
+        ? t('Settings saved. Chat will use local evidence until you enter a model name.')
+        : t('Model settings saved. Keys are encrypted on the server.'));
     } catch (error) {
       onStatus(error instanceof Error ? error.message : t('Save failed'));
     } finally {
@@ -254,7 +257,13 @@ export function SettingsPage({
                 <>
                   <label>
                     {t('Endpoint URL')}
-                    <input value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} placeholder="https://api.example.com" />
+                    <input
+                      value={baseUrl}
+                      onChange={(event) => setBaseUrl(event.target.value)}
+                      placeholder={selectedSetting?.baseUrl === null
+                        ? t('Leave blank to keep the default endpoint')
+                        : 'https://api.example.com'}
+                    />
                   </label>
                   <label>
                     {t('Model name')}

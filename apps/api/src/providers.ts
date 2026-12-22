@@ -58,13 +58,25 @@ function localEmbedding(input: string): EmbeddingResult {
   };
 }
 
+function serverEndpoint(provider: ProviderName) {
+  if (provider === 'none' || provider !== config.AI_PROVIDER) return null;
+  return config.AI_BASE_URL || null;
+}
+
 export function validateProviderBaseUrl(provider: ProviderName, baseUrl?: string | null) {
-  if (!baseUrl) {
-    if (provider === 'anthropic') baseUrl = 'https://api.anthropic.com';
-    if (provider === 'openai-compatible') baseUrl = 'https://api.openai.com';
-    if (provider === 'ollama') baseUrl = 'http://localhost:11434';
+  const endpoint = baseUrl ?? serverEndpoint(provider);
+  if (endpoint) return assertProviderUrlSafe(endpoint, provider);
+
+  // A legacy null URL could refer to a gateway. Never send that account's
+  // credentials to another provider when the configured type differs.
+  if (config.AI_BASE_URL || provider === 'custom') {
+    throw new AppError('unsafe_provider_url', 'Enter the endpoint URL for this provider', 400, {
+      reason: 'endpoint_required'
+    });
   }
-  return assertProviderUrlSafe(baseUrl ?? '', provider);
+  if (provider === 'anthropic') return assertProviderUrlSafe('https://api.anthropic.com', provider);
+  if (provider === 'openai-compatible') return assertProviderUrlSafe('https://api.openai.com', provider);
+  return assertProviderUrlSafe('http://localhost:11434', provider);
 }
 
 export function serverProviderSummary() {
@@ -246,9 +258,10 @@ export async function getProviderConfig(ownerId: string): Promise<ProviderConfig
       );
     }
   }
+  const provider = row?.provider ?? config.AI_PROVIDER;
   return {
-    provider: row?.provider ?? config.AI_PROVIDER,
-    baseUrl: row ? row.baseUrl : config.AI_BASE_URL || null,
+    provider,
+    baseUrl: row?.baseUrl ?? serverEndpoint(provider),
     apiKey,
     chatModel: row ? row.model : config.AI_MODEL || null,
     embeddingModel: row?.embeddingModel ?? 'local-hash',

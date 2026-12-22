@@ -34,7 +34,9 @@ Volumes `postgres-data` and `minio-data` persist across `docker compose down`. `
 
 ### Model modes
 
-Server environment fallback is used only when an account has **no** saved provider row. An explicit per-user setting, even `none`, overrides it. `AI_PROVIDER=none` is not a global cloud-policy kill switch; remove/disable saved cloud settings too when enforcing local-only operation.
+Accounts without saved settings use the server provider, model, endpoint and key. A personal setting overrides the provider, model and key, including an explicit choice of `none`. Use the account privacy policy to control external processing.
+
+An empty personal URL keeps the server's `AI_BASE_URL` for the same provider type. This includes existing accounts and model-only edits when Settings hides a gateway path. The URL stays empty in the account record and follows the server configuration. To pin a specific endpoint, enter its full base URL. If `AI_BASE_URL` is set for a different provider type, enter an explicit URL before saving or calling the provider. Custom providers always require a URL. With `AI_BASE_URL` empty, OpenAI-compatible and Anthropic use their built-in public roots and Ollama uses `http://localhost:11434` subject to its allowlist.
 
 | Mode | `AI_PROVIDER` | `AI_BASE_URL` | `AI_MODEL` | `AI_API_KEY` |
 | --- | --- | --- | --- | --- |
@@ -67,7 +69,7 @@ Ollama retains its separate `OLLAMA_ALLOWED_HOSTS` list of exact hostnames or IP
 
 For slow Ollama cold starts, set `AI_REQUEST_TIMEOUT_SECONDS=600` in `.env` and list the exact host from `AI_BASE_URL` in `OLLAMA_ALLOWED_HOSTS`. When upgrading, rebuild both API and Web images. The bundled Nginx proxy allows 630 seconds between upstream reads to cover one maximum-length model call plus retrieval and storage. Allow at least that much time in any outer reverse proxy. Check `provider` on the `/api/v1/ai/ask` response because a timeout can return HTTP 200 with `local-fallback`.
 
-Settings shows the server provider and model when an account has no saved provider. Only simple service origins are displayed for server defaults. Saving personal settings replaces the server defaults for that account, including the key. Enter a personal key when required. Leaving the key blank retains an existing account key only for the same provider and unchanged base URL. Changing the URL clears the old key. Keys are never returned to Web and are stored as AES-256-GCM ciphertext. Set `PROVIDER_ENCRYPTION_KEY` before using per-user keys. Existing pre-hardening plaintext rows are re-encrypted on first use when the key is configured. Without the key, provider use fails closed and the key is not sent.
+Settings shows the server provider and model when an account has no saved provider. Only simple service origins are displayed for server defaults. Enter a personal key when required. Leaving the key blank retains an existing account key only for the same provider and unchanged base URL. Changing the URL clears the old key. A blank model name keeps chat in local evidence mode. Keys are never returned to Web and are stored as AES-256-GCM ciphertext. Set `PROVIDER_ENCRYPTION_KEY` before using per-user keys. Existing pre-hardening plaintext rows are re-encrypted on first use when the key is configured. Without the key, provider use fails closed and the key is not sent.
 
 ### Extension and Android clients
 

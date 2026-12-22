@@ -116,6 +116,7 @@ export class RequestError extends Error {
 }
 
 const providerUrlErrors: Record<string, Message> = {
+  endpoint_required: 'Enter the endpoint URL for this provider.',
   https_required: 'This provider requires HTTPS for this address.',
   lan_endpoint: 'This LAN address is not allowed. Ask the administrator to add its IP and port to OPENAI_COMPATIBLE_LAN_ENDPOINTS.',
   ollama_host: 'Ask the administrator to add this host to OLLAMA_ALLOWED_HOSTS.',
