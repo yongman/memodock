@@ -4038,6 +4038,10 @@ label.icon-tool-btn:focus-within {
   .chat-messages {
     padding: 16px 14px;
   }
+  .chat-end {
+    /* Keep the last answer and its processing details above the fixed mobile navigation. */
+    scroll-margin-bottom: 72px;
+  }
   .share-card {
     padding: 26px 20px;
   }

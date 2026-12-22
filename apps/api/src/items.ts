@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { pool } from './db.js';
-import { EMBEDDING_DIMENSIONS, normalizeSearchText, vectorLiteral } from './embedding.js';
+import { EMBEDDING_DIMENSIONS, evidenceIdentifier, normalizeSearchText, vectorLiteral } from './embedding.js';
 import { AppError } from './errors.js';
 import { contentHash as mediaContentHash } from './media.js';
 import { getPrivacyPolicy, normalizePrivacyClass, type PrivacyClass, type PrivacyPolicy } from './privacy.js';
@@ -119,7 +119,7 @@ export async function requireItem(ownerId: string, itemId: string, expectedType?
 
 export type SearchInput = z.infer<typeof listQuerySchema>;
 
-export async function findItems(ownerId: string, input: SearchInput) {
+export async function findItems(ownerId: string, input: SearchInput, requiredTerms: string[] = []) {
   const params: unknown[] = [ownerId];
   const conditions = ['i.owner_id = $1'];
   const query = normalizeSearchText(input.q ?? '');
@@ -152,6 +152,23 @@ export async function findItems(ownerId: string, input: SearchInput) {
   if (input.to) {
     params.push(input.to);
     conditions.push(`i.created_at < ($${params.length}::date + interval '1 day')`);
+  }
+
+  if (requiredTerms.length) {
+    const text = `lower(i.title || ' ' || i.body)`;
+    const identifiers = requiredTerms.filter(term => evidenceIdentifier.test(term));
+    for (const term of requiredTerms) {
+      params.push(term);
+      conditions.push(`strpos(${text}, $${params.length}) > 0`);
+    }
+    if (identifiers.length) {
+      // Check whole tokens after the cheap substring filters. Han characters can
+      // border identifiers directly, so SQL word boundaries would miss 订单1234.
+      params.push(evidenceIdentifier.source, identifiers);
+      conditions.push(`ARRAY(
+        SELECT token[1] FROM regexp_matches(${text}, $${params.length - 1}, 'g') AS token
+      ) @> $${params.length}::text[]`);
+    }
   }
 
   let score = '0::float8';

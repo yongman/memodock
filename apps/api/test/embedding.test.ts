@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createLocalEmbedding, normalizeSearchText } from '../src/embedding.js';
+import { chineseQuestionTerms, createLocalEmbedding, normalizeSearchText } from '../src/embedding.js';
 
 test('local embeddings are deterministic 1536-dimensional vectors', () => {
   const first = createLocalEmbedding('中文 search URL https://example.com');
@@ -14,4 +14,21 @@ test('local embeddings are deterministic 1536-dimensional vectors', () => {
 test('search text normalization removes control characters and bounds input', () => {
   assert.equal(normalizeSearchText('  中文\u0000  search\nurl  '), '中文 search url');
   assert.equal(normalizeSearchText('a'.repeat(600)).length, 500);
+});
+
+test('Chinese question terms preserve distinct qualifiers and skip broad or truncated queries', () => {
+  assert.deepEqual(chineseQuestionTerms('请问 MemoDock 的备份时间是什么时候？'), ['memodock', '备份']);
+  assert.deepEqual(chineseQuestionTerms('海棠计划什么时候上线？'), ['海棠', '计划', '上线']);
+  assert.deepEqual(chineseQuestionTerms('请总结一下我的笔记'), []);
+  assert.deepEqual(chineseQuestionTerms('When will the project launch?'), []);
+  assert.deepEqual(chineseQuestionTerms('海棠 A B C D E F G H'), []);
+  assert.deepEqual(chineseQuestionTerms('海棠'.repeat(251)), []);
+});
+
+test('Chinese questions retain identifiers and distinguish date phrases from topic words', () => {
+  assert.deepEqual(chineseQuestionTerms('请问C++怎么安装？'), ['c++', '安装']);
+  assert.deepEqual(chineseQuestionTerms('请问C#怎么安装？'), ['c#', '安装']);
+  assert.deepEqual(chineseQuestionTerms('订单A-1234几号到？'), ['订单', 'a-1234', '到']);
+  assert.deepEqual(chineseQuestionTerms('发布会什么时候会开始？'), ['发布', '会', '开始']);
+  assert.deepEqual(chineseQuestionTerms('海棠计划哪天开会？'), ['海棠', '计划', '开会']);
 });

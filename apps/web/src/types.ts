@@ -70,6 +70,8 @@ export type Message = {
     embeddingModel?: string;
     embeddingVersion?: string;
     scope?: string;
+    retrievedCount?: number;
+    policyAllowedCount?: number;
     excludedCount?: number;
   };
 };

@@ -104,7 +104,10 @@ test('saving and enabling a model reaches chat over HTTP and preserves local fal
   await save(' ', true);
   assert.equal((await active()).localReason, 'missing_model');
   await save('fixture-model', false);
-  assert.equal((await ask()).processing.localReason, 'local_first');
+  const localFirst = await ask();
+  assert.equal(localFirst.processing.localReason, 'local_first');
+  assert.equal(localFirst.processing.retrievedCount, 2);
+  assert.equal(localFirst.processing.policyAllowedCount, 0);
   assert.equal(requests.length, 0);
   await save('fixture-model', true);
   const result = await ask();
@@ -129,6 +132,8 @@ test('saving and enabling a model reaches chat over HTTP and preserves local fal
     assert.equal(fallback.processing.localReason, status === 503 ? 'provider_error' : 'empty_response');
     assert.equal(fallback.processing.model, 'local-evidence-v1');
     assert.equal(fallback.processing.scope, 'all-matching-content');
+    assert.equal(fallback.processing.retrievedCount, 2);
+    assert.equal(fallback.processing.policyAllowedCount, 1);
     assert.equal(fallback.processing.excludedCount, 0);
     assert.equal(fallback.message.citations.length, 2);
     const history = await app.inject({ method: 'GET', url: `/api/v1/ai/conversations/${fallback.conversationId}`, headers });
@@ -152,6 +157,185 @@ test('saving and enabling a model reaches chat over HTTP and preserves local fal
     assert.equal((await ask()).provider, 'local');
   }
   assert.equal(requests.length, 3);
+});
+
+test('Chinese questions retrieve scoped evidence before applying model privacy rules', { skip: !enabled }, async t => {
+  const app = await buildApp();
+  const owner = await register(app, 'Questions');
+  const other = await register(app, 'Other');
+  t.after(async () => {
+    await pool.query('DELETE FROM users WHERE id IN ($1, $2)', [owner.id, other.id]);
+    await app.close();
+  });
+  const headers = { cookie: owner.cookie, 'x-csrf-token': owner.csrfToken };
+  const add = async (title: string, body: string, privacyClass = 'standard', account = owner) => {
+    const result = await app.inject({
+      method: 'POST', url: '/api/v1/items',
+      headers: { cookie: account.cookie, 'x-csrf-token': account.csrfToken },
+      payload: { title, body, privacyClass }
+    });
+    assert.equal(result.statusCode, 201);
+    return result.json().item.id;
+  };
+  const target = await add('发布安排', '海棠项目定于五月二十日上线。');
+  await add('其他项目', '兰花项目上线时间待定。');
+  await add('海棠项目', '内部上线安排', 'local_only');
+  await add('海棠项目', '其他用户的上线计划', 'standard', other);
+  await add('银杏项目', '六月上线', 'sensitive');
+  const plan = await add('海棠计划', '海棠计划的上线日期是2027年1月15日。');
+  const saved = await app.inject({
+    method: 'PUT', url: '/api/v1/settings/providers/custom', headers,
+    payload: { baseUrl: 'http://127.0.0.1:11434', model: 'fixture-model', action: 'activate' }
+  });
+  assert.equal(saved.statusCode, 200);
+  const prompts: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (_url: string, options: RequestInit) => {
+    prompts.push(JSON.parse(String(options.body)).messages[1].content);
+    return Response.json({ choices: [{ message: { content: '合成回答 [Evidence 1]' } }] });
+  });
+  const ask = async (question: string, view = 'all') => {
+    const response = await app.inject({ method: 'POST', url: '/api/v1/ai/ask', headers, payload: { question, view } });
+    assert.equal(response.statusCode, 200);
+    return response.json();
+  };
+  const question = '海棠项目的上线时间是什么时候？';
+  for (const [query, view] of [
+    [question, 'favorites'],
+    ['紫藤项目的上线时间是什么时候？', 'all'],
+    ['请总结一下我的笔记', 'all'],
+    ['项目什么时候上线？', 'all']
+  ]) {
+    const missing = await ask(query, view);
+    assert.equal(missing.processing.localReason, 'no_evidence');
+    assert.equal(missing.processing.retrievedCount, 0);
+    assert.equal(missing.processing.policyAllowedCount, 0);
+    assert.equal(missing.processing.model, 'local-evidence-v1');
+    assert.match(missing.message.content, /笔记中的关键词/);
+    assert.equal(missing.evidenceSufficient, false);
+    assert.deepEqual(missing.message.citations, []);
+  }
+  assert.equal(prompts.length, 0);
+  for (const query of ['海棠项目', question]) {
+    const answer = await ask(query);
+    assert.equal(answer.provider, 'custom', JSON.stringify(answer.processing));
+    assert.equal(answer.processing.retrievedCount, 2);
+    assert.equal(answer.processing.policyAllowedCount, 1);
+    assert.equal(answer.processing.excludedCount, 1);
+    assert.deepEqual(answer.message.citations.map((citation: { itemId: string }) => citation.itemId), [target]);
+    const prompt = prompts.at(-1);
+    assert.ok(prompt && prompt.includes(query));
+    assert.match(prompt, /五月二十日/);
+    assert.doesNotMatch(prompt, /兰花|内部|其他用户|海棠计划/);
+  }
+  for (const query of ['海棠计划什么时候上线？', '请问海棠计划的上线时间是什么时候？']) {
+    const natural = await ask(query);
+    assert.equal(natural.processing.channel, 'cloud');
+    assert.equal(natural.processing.model, 'fixture-model');
+    assert.equal(natural.processing.retrievedCount, 1);
+    assert.equal(natural.processing.policyAllowedCount, 1);
+    assert.equal(natural.processing.excludedCount, 0);
+    assert.equal(natural.message.content, '合成回答 [Evidence 1]');
+    assert.deepEqual(natural.message.citations.map((citation: { itemId: string }) => citation.itemId), [plan]);
+    assert.ok(prompts.at(-1)?.includes('2027年1月15日'));
+  }
+  const privateAnswer = await ask('银杏项目什么时候上线？');
+  assert.equal(privateAnswer.processing.localReason, 'private_evidence');
+  assert.equal(privateAnswer.processing.retrievedCount, 1);
+  assert.equal(privateAnswer.processing.policyAllowedCount, 0);
+  assert.equal(privateAnswer.processing.excludedCount, 0);
+  assert.equal(privateAnswer.message.citations.length, 1);
+  assert.equal(prompts.length, 4);
+});
+
+test('Chinese Q&A and evaluations match complete identifiers and date questions over HTTP', { skip: !enabled }, async t => {
+  const app = await buildApp();
+  const owner = await register(app, 'Identifiers');
+  const headers = { cookie: owner.cookie, 'x-csrf-token': owner.csrfToken };
+  const prompts: string[] = [];
+  const server = createServer(async (request, response) => {
+    let body = '';
+    for await (const chunk of request) body += chunk;
+    prompts.push(JSON.parse(body).messages[1].content);
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ choices: [{ message: { content: '回答 [Evidence 1]' } }] }));
+  });
+  t.after(async () => {
+    server.close();
+    await pool.query('DELETE FROM users WHERE id = $1', [owner.id]);
+    await app.close();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const post = async (url: string, payload: object) => {
+    const result = await app.inject({ method: 'POST', url, headers, payload });
+    assert.ok(result.statusCode < 300, result.body);
+    return result.json();
+  };
+  const add = async (title: string, body: string): Promise<string> => {
+    const result = await post('/api/v1/items', { title, body });
+    return result.item.id;
+  };
+  const order = await add('订单1234', '明天发货。');
+  await add('Email项目', '明天上线。');
+  await add('Chrome', '安装步骤。');
+  const saved = await app.inject({
+    method: 'PUT', url: '/api/v1/settings/providers/custom', headers,
+    payload: { baseUrl: `http://127.0.0.1:${address.port}`, model: 'fixture-model', action: 'activate' }
+  });
+  assert.equal(saved.statusCode, 200);
+  const ask = (question: string) => post('/api/v1/ai/ask', { question });
+  const projectQuestion = 'AI项目什么时候上线？';
+  const cppQuestion = '请问C++怎么安装？';
+  const misses = ['订单123什么时候发货？', projectQuestion, cppQuestion];
+  for (const question of misses) {
+    const result = await ask(question);
+    assert.equal(prompts.length, 0, question);
+    assert.equal(result.processing.localReason, 'no_evidence');
+    assert.equal(result.processing.retrievedCount, 0);
+    assert.deepEqual(result.message.citations, []);
+  }
+
+  const orderQuestion = '订单1234什么时候发货？';
+  const { setId } = await post('/api/v1/evaluations/sets/import', {
+    name: 'Identifiers', questions: [...misses, orderQuestion].map(question => ({ question }))
+  });
+  const { runId } = await post('/api/v1/evaluations/runs', { setId });
+  const detail = await app.inject({ method: 'GET', url: `/api/v1/evaluations/runs/${runId}`, headers });
+  const { results } = detail.json();
+  assert.equal(prompts.length, 1);
+  assert.ok(prompts[0].includes(orderQuestion));
+  assert.equal(results.length, misses.length + 1);
+  assert.equal(results.filter((result: { abstained: boolean }) => result.abstained).length, misses.length);
+  for (const result of results) {
+    assert.deepEqual(result.retrievedItemIds, result.abstained ? [] : [order]);
+    assert.deepEqual(result.citations.map((item: { itemId: string }) => item.itemId), result.retrievedItemIds);
+  }
+
+  // The local hash also discards punctuation, so this near-duplicate can hit the first search.
+  await add('C#', '请问C#怎么安装？');
+  const wrongLanguage = await ask(cppQuestion);
+  assert.equal(prompts.length, 1);
+  assert.deepEqual(wrongLanguage.message.citations, []);
+
+  const project = await add('AI项目', '五月上线。');
+  const cpp = await add('C++', '安装步骤。');
+  const plan = await add('海棠计划', '海棠计划的上线日期是2027年1月15日。');
+  for (const [question, id] of [
+    [orderQuestion, order], [projectQuestion, project], [cppQuestion, cpp],
+    ['海棠计划哪天上线？', plan], ['海棠计划几号上线？', plan], ['海棠计划什么时候会上线？', plan]
+  ]) {
+    const before = prompts.length;
+    const result = await ask(question);
+    assert.equal(prompts.length, before + 1, question);
+    assert.equal(result.processing.retrievedCount, 1);
+    assert.equal(result.processing.policyAllowedCount, 1);
+    assert.equal(result.processing.channel, 'cloud');
+    assert.deepEqual(result.message.citations.map((item: { itemId: string }) => item.itemId), [id]);
+    assert.ok(prompts[before].includes(question));
+    assert.doesNotMatch(prompts[before], /Email项目|Chrome|C#/);
+  }
 });
 
 test('an ask spanning activation never uses the saved-only endpoint with the new policy', { skip: !enabled }, async t => {
