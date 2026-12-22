@@ -33,6 +33,14 @@ function AnswerTrace({ metadata }: { metadata: NonNullable<Message['processingMe
   const fallback = metadata.provider === 'local-fallback';
   const reason = metadata.localReason ?? (fallback ? 'provider_error' : null);
   const model = cloud && metadata.model ? metadata.model : 'local-evidence-v1';
+  let counts;
+  if (metadata.retrievedCount && metadata.policyAllowedCount != null) {
+    counts = t('Matches {total} · Permitted for model use {allowed}', {
+      total: metadata.retrievedCount, allowed: metadata.policyAllowedCount
+    });
+  } else if (!fallback && metadata.excludedCount) {
+    counts = t('Excluded for privacy: {count}', { count: metadata.excludedCount });
+  }
   return (
     <div className="chat-trace-meta">
       <span>{t('Channel')} {cloud ? t('Cloud') : t('Local')}</span>
@@ -42,12 +50,12 @@ function AnswerTrace({ metadata }: { metadata: NonNullable<Message['processingMe
       {reason !== 'no_evidence' && (
         <span>{t('Scope')} {!fallback && metadata.scope === 'policy-allowed-content' ? t('Allowed by policy') : t('All matches')}</span>
       )}
-      {!fallback && metadata.excludedCount ? (
+      {counts && (
         <>
           <span>·</span>
-          <span>{t('Excluded for privacy: {count}', { count: metadata.excludedCount })}</span>
+          <span>{counts}</span>
         </>
-      ) : null}
+      )}
       {localExplanation(reason)}
     </div>
   );

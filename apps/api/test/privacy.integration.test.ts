@@ -104,7 +104,10 @@ test('saving and enabling a model reaches chat over HTTP and preserves local fal
   await save(' ', true);
   assert.equal((await active()).localReason, 'missing_model');
   await save('fixture-model', false);
-  assert.equal((await ask()).processing.localReason, 'local_first');
+  const localFirst = await ask();
+  assert.equal(localFirst.processing.localReason, 'local_first');
+  assert.equal(localFirst.processing.retrievedCount, 2);
+  assert.equal(localFirst.processing.policyAllowedCount, 0);
   assert.equal(requests.length, 0);
   await save('fixture-model', true);
   const result = await ask();
@@ -129,6 +132,8 @@ test('saving and enabling a model reaches chat over HTTP and preserves local fal
     assert.equal(fallback.processing.localReason, status === 503 ? 'provider_error' : 'empty_response');
     assert.equal(fallback.processing.model, 'local-evidence-v1');
     assert.equal(fallback.processing.scope, 'all-matching-content');
+    assert.equal(fallback.processing.retrievedCount, 2);
+    assert.equal(fallback.processing.policyAllowedCount, 1);
     assert.equal(fallback.processing.excludedCount, 0);
     assert.equal(fallback.message.citations.length, 2);
     const history = await app.inject({ method: 'GET', url: `/api/v1/ai/conversations/${fallback.conversationId}`, headers });
@@ -202,6 +207,8 @@ test('Chinese questions retrieve scoped evidence before applying model privacy r
   ]) {
     const missing = await ask(query, view);
     assert.equal(missing.processing.localReason, 'no_evidence');
+    assert.equal(missing.processing.retrievedCount, 0);
+    assert.equal(missing.processing.policyAllowedCount, 0);
     assert.equal(missing.processing.model, 'local-evidence-v1');
     assert.match(missing.message.content, /笔记中的关键词/);
     assert.equal(missing.evidenceSufficient, false);
@@ -211,6 +218,8 @@ test('Chinese questions retrieve scoped evidence before applying model privacy r
   for (const query of ['海棠项目', question]) {
     const answer = await ask(query);
     assert.equal(answer.provider, 'custom', JSON.stringify(answer.processing));
+    assert.equal(answer.processing.retrievedCount, 2);
+    assert.equal(answer.processing.policyAllowedCount, 1);
     assert.equal(answer.processing.excludedCount, 1);
     assert.deepEqual(answer.message.citations.map((citation: { itemId: string }) => citation.itemId), [target]);
     const prompt = prompts.at(-1);
@@ -218,17 +227,24 @@ test('Chinese questions retrieve scoped evidence before applying model privacy r
     assert.match(prompt, /五月二十日/);
     assert.doesNotMatch(prompt, /兰花|内部|其他用户|海棠计划/);
   }
-  const natural = await ask('海棠计划什么时候上线？');
-  assert.equal(natural.processing.channel, 'cloud');
-  assert.equal(natural.processing.model, 'fixture-model');
-  assert.equal(natural.processing.excludedCount, 0);
-  assert.equal(natural.message.content, '合成回答 [Evidence 1]');
-  assert.deepEqual(natural.message.citations.map((citation: { itemId: string }) => citation.itemId), [plan]);
-  assert.ok(prompts.at(-1)?.includes('2027年1月15日'));
+  for (const query of ['海棠计划什么时候上线？', '请问海棠计划的上线时间是什么时候？']) {
+    const natural = await ask(query);
+    assert.equal(natural.processing.channel, 'cloud');
+    assert.equal(natural.processing.model, 'fixture-model');
+    assert.equal(natural.processing.retrievedCount, 1);
+    assert.equal(natural.processing.policyAllowedCount, 1);
+    assert.equal(natural.processing.excludedCount, 0);
+    assert.equal(natural.message.content, '合成回答 [Evidence 1]');
+    assert.deepEqual(natural.message.citations.map((citation: { itemId: string }) => citation.itemId), [plan]);
+    assert.ok(prompts.at(-1)?.includes('2027年1月15日'));
+  }
   const privateAnswer = await ask('银杏项目什么时候上线？');
   assert.equal(privateAnswer.processing.localReason, 'private_evidence');
+  assert.equal(privateAnswer.processing.retrievedCount, 1);
+  assert.equal(privateAnswer.processing.policyAllowedCount, 0);
+  assert.equal(privateAnswer.processing.excludedCount, 0);
   assert.equal(privateAnswer.message.citations.length, 1);
-  assert.equal(prompts.length, 3);
+  assert.equal(prompts.length, 4);
 });
 
 test('an ask spanning activation never uses the saved-only endpoint with the new policy', { skip: !enabled }, async t => {

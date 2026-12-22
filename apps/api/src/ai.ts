@@ -91,7 +91,12 @@ export async function getChatSettings(ownerId: string) {
 
 export async function answerWithEvidence(ownerId: string, question: string, evidence: Evidence[], language: 'zh-CN' | 'en' = 'zh-CN') {
   const { setting, policy, localReason } = await getChatSettings(ownerId);
+  const allowed = evidence.filter(item => canSendToCloud(policy, item.privacyClass));
   const processing = {
+    // excludedCount describes omissions from the final answer. Local answers can cite all
+    // matches even when the provider is allowed to see none of them.
+    retrievedCount: evidence.length,
+    policyAllowedCount: allowed.length,
     embeddingModel: setting?.embeddingModel,
     embeddingVersion: setting?.embeddingVersion,
     cloudAllowed: policy.cloudAllowed,
@@ -109,7 +114,6 @@ export async function answerWithEvidence(ownerId: string, question: string, evid
     };
   }
   if (localReason || !setting?.chatModel) return localResult(localReason ?? 'missing_model');
-  const allowed = evidence.filter(item => canSendToCloud(policy, item.privacyClass));
   if (!allowed.length) return localResult(evidence.length ? 'private_evidence' : 'no_evidence');
 
   try {

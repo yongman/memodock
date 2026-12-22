@@ -630,6 +630,7 @@ export const chinese = {
   'Allowed by policy': '策略允许的内容',
   'All matches': '全部匹配内容',
   'Excluded for privacy: {count}': '因隐私限制已排除 {count} 条',
+  'Matches {total} · Permitted for model use {allowed}': '匹配 {total} 条 · 隐私策略允许发送 {allowed} 条',
   'Page {page}': '第 {page} 页',
   'No collections yet': '还没有集合',
   'This collection is empty': '这个集合下还没有内容',
